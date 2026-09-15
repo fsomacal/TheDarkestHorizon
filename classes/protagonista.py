@@ -16,16 +16,32 @@ class Protagonista(Personagem):
         self.sanidade = max(0, min(self.sanidade + valor, self.sanidade_max))
         sinal = "+" if valor > 0 else ""
         print(f"Sanidade {sinal}{valor} (Atual: {self.sanidade}/{self.sanidade_max})")
-        if self.esta_insano():
-            print("ALERTA: MODO INSANO ATIVADO (Dano Causado e Recebido +50%)!")
+        if self.sanidade <= 50:
+            print("ALERTA: INSANIDADE GRAVE! (Dano Causado +50%, Dano Recebido +100%, Cura -50%)")
+        elif self.sanidade <= 90:
+            print("ALERTA: PERTURBADO! (Dano Causado +25%, Dano Recebido +50%)")
 
-    def esta_insano(self):
-        return self.sanidade <= 50
+    def obter_multiplicador_dano_causado(self):
+        if self.sanidade <= 50: return 1.5
+        if self.sanidade <= 90: return 1.25
+        return 1.0
+
+    def obter_multiplicador_dano_recebido(self):
+        if self.sanidade <= 50: return 2.0
+        if self.sanidade <= 90: return 1.5
+        return 1.0
+
+    def curar(self, quantidade):
+        if self.sanidade <= 50:
+            quantidade = max(1, quantidade // 2)
+            print("⚠️ Cura reduzida pela metade devido à Insanidade Grave!")
+        super().curar(quantidade)
 
     def receber_dano(self, dano):
-        # A Insanidade faz você receber mais dano
-        if self.esta_insano():
-            dano = int(dano * 1.5)
+        mult = self.obter_multiplicador_dano_recebido()
+        if mult > 1.0:
+            dano = int(dano * mult)
+            print(f"💥 Dano ampliado pela Sanidade (x{mult})!")
         super().receber_dano(dano)
 
     def adicionar_carta(self, carta):
@@ -76,7 +92,22 @@ class Protagonista(Personagem):
         for i, c in enumerate(self.mao):
             print(f"{i + 1}. {c.nome} [{c.custo_energia}E] - {c.descricao}")
 
-    def inicio_turno(self):
+        # Reset rotation counter each turn
+        self.rotacoes_restantes = 2  # allow up to 2 rotations per turn
+        
+    def rotacionar_mao(self):
+        """Rotate hand: discard current hand and draw new hand of 5 cards if rotations remain."""
+        if self.rotacoes_restantes <= 0:
+            print("❌ Você não tem rotações restantes neste turno.")
+            return False
+        # Discard current hand
+        self.descarte.extend(self.mao)
+        self.mao.clear()
+        # Draw new hand (same number as before, default 5) - use comprar_cartas
+        self.comprar_cartas(5)
+        self.rotacoes_restantes -= 1
+        print(f"🔄 Rotação realizada. Restam {self.rotacoes_restantes} rotações neste turno.")
+        return True
         super().inicio_turno()
         self.descarte.extend(self.mao)
         self.mao.clear()
