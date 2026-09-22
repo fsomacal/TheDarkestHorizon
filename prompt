@@ -1,0 +1,42 @@
+# Implementation Plan: Advanced AI Player & Core Systems for "TheDarkestHorizon" (Slay the Spire-like)
+
+## Goal
+Implement an advanced AI opponent/bot capable of playing "TheDarkestHorizon", a roguelike deckbuilder. The AI must not only play cards during combat but also make strategic macro-decisions (map routing, card drafting, relic synergies, and campfire upgrades). 
+
+## User Review Required
+[!IMPORTANT] The game state must be fully decoupled from the Pygame GUI to allow the AI to simulate thousands of turns (Monte-Carlo Tree Search or deep heuristic evaluation) without rendering them. 
+
+## Open Questions & Strategic Pillars
+1. **Combat Heuristics:** How should the AI weigh blocking incoming damage versus dealing lethal damage? (e.g., reading the "Intent" system of enemies).
+2. **Drafting Logic:** How will the AI evaluate card rewards? It needs to recognize archetypes (e.g., Poison, Strength, Exhaust) to avoid adding "junk" to the deck.
+3. **Map Pathing:** Should the AI dynamically calculate map routes (Elites vs. Campfires) based on its current HP and deck power scaling?
+4. **Performance:** The AI will need to simulate game states. Do we implement a headless mode for the game engine to train/run the AI in a background thread?
+
+## Proposed Major Upgrades
+
+### 1. Advanced Game State & Simulation Engine
+- **[MODIFY] `main.py` & `game_engine.py`**: Separate the visual layer from the logical layer. The `GameState` object must be serializable or clonable (e.g., `game_state.clone()`) so the AI can simulate future turns.
+- **[NEW] `intent_system.py`**: Ensure enemies declare their actions (Attack, Buff, Debuff) before the player's turn, so the AI can calculate exact block needed.
+
+### 2. Multi-Layered AI Architecture
+- **[NEW] `ai_combat_brain.py`**: Implement the micro-strategy. 
+  - *Phase 1:* Heuristic AI (plays cards based on priority: Block if taking damage -> Play Powers -> Play Attacks).
+  - *Phase 2:* MCTS (Monte-Carlo Tree Search) to simulate the rest of the hand/turn for optimal energy usage and card draw.
+- **[NEW] `ai_macro_brain.py`**: Implement the macro-strategy.
+  - *Card Choices:* Assigns synergy weights to cards offered in loot screens.
+  - *Map Routing:* Uses an algorithm (like Dijkstra/A*) weighted by current HP to choose between risky paths (Elites) or safe paths (Rest sites).
+
+### 3. Synergies and Upgrades (Core Slay the Spire Mechanics)
+- **[MODIFY] `cards.py` & `relics.py`**: Add tags/metadata to cards and relics (e.g., `tags=["POISON", "SCALING", "DRAW"]`) so the AI can build coherent archetypes rather than picking randomly.
+- **[NEW] `event_manager.py`**: AI logic for text-based random events (Risk/Reward evaluation, e.g., trade HP for a rare relic).
+
+### 4. GUI & Threading Integration
+- **[MODIFY] `gui.py`**: Add a background thread `threading.Thread` or `asyncio` task for the AI to compute its turn without freezing the Pygame window.
+- **[NEW] `config.yaml`**: 
+  - `ai_enabled: true`
+  - `ai_mode: "auto-battler" | "full-run"` (Does it only play combat, or does it make map choices too?)
+  - `ai_speed: 0.5` (Delay between AI card plays so the human user can watch and learn from the AI).
+
+## Verification Plan
+- **Unit Tests (`tests/test_ai_combat.py`)**: Mock a scenario where the AI has 10 HP and is facing 12 damage. Verify it correctly chooses to play a Block card instead of an Attack card.
+- **Headless Run (`pytest tests/test_ai_full_run.py`)**: Run the AI through 100 seeded floors automatically without GUI to gather win-rate statistics and validate memory leak prevention.

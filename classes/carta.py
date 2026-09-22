@@ -23,7 +23,8 @@ class Carta:
         vulneravel=0,
         fraco=0,
         forca=0,
-        energia_extra=0
+        energia_extra=0,
+        tags=None
     ):
         self.nome = nome
         self.custo_energia = custo_energia
@@ -54,6 +55,25 @@ class Carta:
         self.forca = forca
         self.energia_extra = energia_extra
 
+        # Tags e Sinergias
+        if tags is not None:
+            self.tags = list(tags)
+        else:
+            self.tags = []
+            if dano > 0:
+                self.tags.append("BURST")
+            if bloqueio > 0:
+                self.tags.append("BLOCK")
+            if draw > 0:
+                self.tags.append("DRAW")
+            if exaustao:
+                self.tags.append("EXHAUST")
+            if forca > 0:
+                self.tags.append("STRENGTH")
+            if ritual or vulneravel > 0 or fraco > 0:
+                self.tags.append("SCALING")
+
+        self.aprimorada = False
         # Algumas cartas podem ganhar dano temporariamente
         self.dano_bonus = 0
 
@@ -151,6 +171,19 @@ class Carta:
 
             if hasattr(personagem, "comprar_cartas"):
                 personagem.comprar_cartas(self.draw)
+
+        # =========================
+        # DESCARTAR CARTAS
+        # =========================
+
+        if self.discard > 0:
+            if hasattr(personagem, "descartar_cartas"):
+                personagem.descartar_cartas(self.discard)
+            elif hasattr(personagem, "mao") and hasattr(personagem, "descarte") and len(personagem.mao) > 0:
+                for _ in range(min(self.discard, len(personagem.mao))):
+                    carta_desc = personagem.mao.pop(0)
+                    personagem.descarte.append(carta_desc)
+                    print(f"🗑️ {personagem.nome} descartou {carta_desc.nome}.")
 
         # =========================
         # ENERGIA EXTRA
@@ -472,3 +505,58 @@ class Carta:
             f"(Custo: {self.custo_energia}E) - "
             f"{self.descricao}{extra_texto}"
         )
+
+    def aprimorar(self):
+        """Aprimora permanentemente os atributos da carta."""
+        if self.aprimorada:
+            return False
+
+        self.aprimorada = True
+        self.nome += "+"
+        if self.dano > 0:
+            self.dano += 3
+        if self.bloqueio > 0:
+            self.bloqueio += 3
+        if self.vulneravel > 0:
+            self.vulneravel += 1
+        if self.fraco > 0:
+            self.fraco += 1
+        if self.forca > 0:
+            self.forca += 1
+        if self.draw > 0:
+            self.draw += 1
+        if self.custo_energia > 1 and self.dano == 0 and self.bloqueio == 0:
+            self.custo_energia = max(0, self.custo_energia - 1)
+        self.descricao = f"{self.descricao} (Aprimorada)"
+        return True
+
+    def clone(self):
+        """Retorna uma cópia independente da carta."""
+        import copy
+        return copy.deepcopy(self)
+
+
+def criar_queimadura():
+    """Carta de status que causa dano ao fim do turno se estiver na mão."""
+    return Carta(
+        "Queimadura",
+        custo_energia=1,
+        dano=0,
+        bloqueio=0,
+        descricao="No fim do turno na mão, sofre 2 de dano.",
+        raridade="Comum",
+        tags=["STATUS"]
+    )
+
+
+def criar_ferimento():
+    """Carta de status inútil que polui a mão do jogador."""
+    return Carta(
+        "Ferimento",
+        custo_energia=1,
+        dano=0,
+        bloqueio=0,
+        descricao="Injogável. Polui a mão até ser descartada.",
+        raridade="Comum",
+        tags=["STATUS"]
+    )

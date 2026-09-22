@@ -1,5 +1,9 @@
 import random
+import copy
 from classes.personagem import Personagem
+from classes.carta import criar_queimadura, criar_ferimento
+from intent_system import Intent, IntentDeclaration
+
 
 class Inimigo(Personagem):
     def __init__(self, nome, vida_maxima, energia_maxima=3, dano_base=8, bloqueio_base=5):
@@ -8,48 +12,121 @@ class Inimigo(Personagem):
         self.bloqueio_base = bloqueio_base
         self.intencao = None
         self.turnos_ativos = 0
+        self.historico_acoes = []  # Regra anti-repetição
 
-    def definir_intencao(self):
-        # Comportamento padrão genérico
-        tipo_acao = random.choice(["ataque", "defesa", "debuff"])
+        # Fases de Vida
+        self.em_frenesi = False
+        self.usou_desespero = False
+
+    def checar_fases(self):
+        """Verifica limiares de vida (50% e 20%)."""
+        pct_vida = self.vida / max(1, self.vida_maxima)
+        if pct_vida <= 0.50 and not self.em_frenesi:
+            self.em_frenesi = True
+            self.dano_base += 3
+            print(f"🔥 {self.nome} entrou em FRENESI! (+3 Dano Base)")
+
+        if pct_vida <= 0.20 and not self.usou_desespero:
+            self.usou_desespero = True
+            return "desespero"
+        return None
+
+    def anti_repeticao_valida(self, tipo_acao):
+        """Impede mais de 2 ações pesadas consecutivas."""
+        if len(self.historico_acoes) >= 2:
+            if self.historico_acoes[-1] == tipo_acao and self.historico_acoes[-2] == tipo_acao:
+                return False
+        return True
+
+    def definir_intencao(self, jogador=None):
+        """Gera a intenção para o próximo turno considerando contexto e regras."""
+        fase = self.checar_fases()
+
+        # Ação desesperada a <= 20% de HP
+        if fase == "desespero":
+            self.intencao = {
+                "tipo": "defesa",
+                "valor": 20,
+                "nome": "Barreira do Desespero",
+                "intent_enum": Intent.BLOCK
+            }
+            self.historico_acoes.append("defesa")
+            return self.intencao
+
+        # Leitura de contexto do jogador
+        jogador_sem_bloqueio = (getattr(jogador, "bloqueio", 0) == 0) if jogador else False
+        jogador_com_buffs = (getattr(jogador, "forca", 0) > 1) if jogador else False
+
+        # Escolhe ação padrão inteligente
+        opcoes = ["ataque", "defesa", "debuff"]
+        if jogador_sem_bloqueio and self.anti_repeticao_valida("ataque"):
+            opcoes.append("ataque")  # Prioriza ataque
+        if jogador_com_buffs and self.anti_repeticao_valida("debuff"):
+            opcoes.append("debuff")  # Prioriza enfraquecer o jogador
+
+        # Filtra opções para não violar anti-repetição
+        opcoes_validas = [op for op in opcoes if self.anti_repeticao_valida(op)]
+        if not opcoes_validas:
+            opcoes_validas = ["ataque" if self.historico_acoes[-1] != "ataque" else "defesa"]
+
+        tipo_acao = random.choice(opcoes_validas)
+        self.historico_acoes.append(tipo_acao)
+
         if tipo_acao == "ataque":
-            self.intencao = {"tipo": "ataque", "valor": self.dano_base, "nome": "Golpe Sombrio"}
+            dano = self.dano_base + (2 if self.em_frenesi else 0)
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": dano,
+                "nome": "Golpe Sombrio",
+                "intent_enum": Intent.ATTACK
+            }
         elif tipo_acao == "defesa":
-            self.intencao = {"tipo": "defesa", "valor": self.bloqueio_base, "nome": "Barreira do Vazio"}
+            self.intencao = {
+                "tipo": "defesa",
+                "valor": self.bloqueio_base,
+                "nome": "Barreira do Vazio",
+                "intent_enum": Intent.BLOCK
+            }
         elif tipo_acao == "debuff":
             tipo_debuff = random.choice(["vulneravel", "fraco"])
-            self.intencao = {"tipo": "debuff", "debuff": tipo_debuff, "valor": 2, "nome": "Olhar Aterrorizante" if tipo_debuff == "vulneravel" else "Grito Enfraquecedor"}
+            self.intencao = {
+                "tipo": "debuff",
+                "debuff": tipo_debuff,
+                "valor": 2,
+                "nome": "Olhar Aterrorizante" if tipo_debuff == "vulneravel" else "Grito Enfraquecedor",
+                "intent_enum": Intent.DEBUFF
+            }
+
         return self.intencao
 
     def obter_descricao_intencao(self):
         if not self.intencao:
             return "Nenhuma ação planejada."
 
-        tipo = self.intencao["tipo"]
+        tipo = self.intencao.get("tipo")
         if tipo == "ataque":
-            dano_previsto = self.calcular_dano_causado(self.intencao["valor"])
-            return f"⚔️ Atacar ({dano_previsto} dano)"
+            dano = self.calcular_dano_causado(self.intencao.get("valor", 0))
+            return f"ATACAR ({dano} Dano)"
         elif tipo == "defesa":
-            return f"🛡️ Defender ({self.intencao['valor']} bloqueio)"
+            return f"DEFENDER (+{self.intencao.get('valor', 0)} Bloqueio)"
         elif tipo == "debuff":
-            debuff = self.intencao.get("debuff")
-            if debuff == "vulneravel": return f"💀 Debuff (+Vulnerável)"
-            if debuff == "fraco": return f"💀 Debuff (+Fraco)"
-            return "💀 Debuff"
+            debuff = self.intencao.get("debuff", "")
+            return f"DEBUFF (+{debuff.title()})"
         elif tipo == "buff":
-            buff = self.intencao.get("buff")
-            if buff == "forca": return f"💪 Buff (+Força)"
-            return "💪 Buff"
+            buff = self.intencao.get("buff", "")
+            return f"BUFF (+{self.intencao.get('valor', 0)} {buff.title()})"
+        elif tipo == "status":
+            return f"INSERIR STATUS ({self.intencao.get('nome', 'Status')})"
         elif tipo == "dano_sanidade":
-            return f"🧠 Dano Mental ({self.intencao['valor']} sanidade)"
-        
+            return f"DANO MENTAL (-{self.intencao.get('valor', 0)} Sanidade)"
+
         return "Ação desconhecida."
 
     def executar_intencao(self, alvo):
         if not self.esta_vivo() or not self.intencao:
             return
 
-        tipo = self.intencao["tipo"]
+        tipo = self.intencao.get("tipo")
         nome_acao = self.intencao.get("nome", "Ação")
         print(f"\n👹 {self.nome} usou {nome_acao}:")
 
@@ -58,82 +135,189 @@ class Inimigo(Personagem):
         elif tipo == "defesa":
             self.ganhar_bloqueio(self.intencao["valor"])
         elif tipo == "debuff":
-            debuff = self.intencao["debuff"]
-            turnos = self.intencao["valor"]
+            debuff = self.intencao.get("debuff")
+            turnos = self.intencao.get("valor", 1)
             if debuff == "vulneravel":
                 alvo.aplicar_vulneravel(turnos)
             elif debuff == "fraco":
                 alvo.aplicar_fraco(turnos)
         elif tipo == "buff":
-            if self.intencao["buff"] == "forca":
+            if self.intencao.get("buff") == "forca":
                 self.aplicar_forca(self.intencao["valor"])
+        elif tipo == "status":
+            # Poluição de baralho: insere Queimadura ou Ferimento no descarte do jogador
+            status_tipo = self.intencao.get("status_tipo", "queimadura")
+            carta_status = criar_queimadura() if status_tipo == "queimadura" else criar_ferimento()
+            if hasattr(alvo, "descarte"):
+                alvo.descarte.append(carta_status)
+                print(f"🃏 {alvo.nome} recebeu uma carta de {carta_status.nome} no descarte!")
         elif tipo == "dano_sanidade":
-            print(f"Sussurros ecoam na mente de {alvo.nome}...")
-            if hasattr(alvo, 'alterar_sanidade'):
+            if hasattr(alvo, "alterar_sanidade"):
                 alvo.alterar_sanidade(-self.intencao["valor"])
 
         self.intencao = None
         self.turnos_ativos += 1
 
+    def clone(self):
+        return copy.deepcopy(self)
 
-# --- SUBCLASSES DE INIMIGOS ---
+
+# ==============================================================
+# SUBCLASSES DE INIMIGOS
+# ==============================================================
 
 class Cultista(Inimigo):
     def __init__(self):
-        super().__init__("Cultista do Vazio", vida_maxima=45)
-    
-    def definir_intencao(self):
-        # Cultista: Ganha força no turno 1, depois ataca sem parar
+        super().__init__("Cultista do Vazio", vida_maxima=45, dano_base=6)
+
+    def definir_intencao(self, jogador=None):
+        self.checar_fases()
         if self.turnos_ativos == 0:
-            self.intencao = {"tipo": "buff", "buff": "forca", "valor": 3, "nome": "Ritual Sombrio"}
+            self.intencao = {
+                "tipo": "buff",
+                "buff": "forca",
+                "valor": 3,
+                "nome": "Ritual Sombrio",
+                "intent_enum": Intent.BUFF
+            }
+        elif self.em_frenesi and self.turnos_ativos % 3 == 0:
+            # Poluição de baralho: lança Queimadura
+            self.intencao = {
+                "tipo": "status",
+                "status_tipo": "queimadura",
+                "nome": "Chamas do Fanático",
+                "intent_enum": Intent.STATUS
+            }
         else:
-            self.intencao = {"tipo": "ataque", "valor": 6, "nome": "Corte Fanático"}
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base,
+                "nome": "Corte Fanático",
+                "intent_enum": Intent.ATTACK
+            }
+        self.historico_acoes.append(self.intencao["tipo"])
         return self.intencao
+
 
 class Rastejante(Inimigo):
     def __init__(self):
-        super().__init__("Rastejante Sombrio", vida_maxima=35)
-    
-    def definir_intencao(self):
-        # Alterna entre debuff fraco e ataques leves com defesa
+        super().__init__("Rastejante Sombrio", vida_maxima=38, dano_base=6)
+
+    def definir_intencao(self, jogador=None):
+        self.checar_fases()
         if self.turnos_ativos % 2 == 0:
-            self.intencao = {"tipo": "debuff", "debuff": "fraco", "valor": 2, "nome": "Cuspir Veneno"}
+            self.intencao = {
+                "tipo": "debuff",
+                "debuff": "fraco",
+                "valor": 2,
+                "nome": "Cuspir Veneno",
+                "intent_enum": Intent.DEBUFF
+            }
         else:
-            self.intencao = {"tipo": "ataque", "valor": 5, "nome": "Mordida Rápida"}
-            self.ganhar_bloqueio(5) # Ação bônus de escudo
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base,
+                "nome": "Mordida Rápida",
+                "intent_enum": Intent.ATTACK
+            }
+            self.ganhar_bloqueio(4)
+        self.historico_acoes.append(self.intencao["tipo"])
         return self.intencao
+
 
 class GuardiaoElite(Inimigo):
     def __init__(self):
-        super().__init__("Guardião da Ruína (Elite)", vida_maxima=90)
-    
-    def definir_intencao(self):
-        # Elite: Sequência fixa pesada
+        super().__init__("Guardião da Ruína (Elite)", vida_maxima=95, dano_base=14, bloqueio_base=12)
+
+    def definir_intencao(self, jogador=None):
+        fase = self.checar_fases()
+        if fase == "desespero":
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": 24,
+                "nome": "Golpe do Tudo-ou-Nada",
+                "intent_enum": Intent.ATTACK
+            }
+            self.historico_acoes.append("ataque")
+            return self.intencao
+
         ciclo = self.turnos_ativos % 3
         if ciclo == 0:
-            self.intencao = {"tipo": "defesa", "valor": 15, "nome": "Postura Inabalável"}
+            self.intencao = {
+                "tipo": "defesa",
+                "valor": self.bloqueio_base + (5 if self.em_frenesi else 0),
+                "nome": "Postura Inabalável",
+                "intent_enum": Intent.BLOCK
+            }
         elif ciclo == 1:
-            self.intencao = {"tipo": "debuff", "debuff": "vulneravel", "valor": 2, "nome": "Esmagar Armadura"}
+            self.intencao = {
+                "tipo": "debuff",
+                "debuff": "vulneravel",
+                "valor": 2,
+                "nome": "Esmagar Armadura",
+                "intent_enum": Intent.DEBUFF
+            }
         else:
-            self.intencao = {"tipo": "ataque", "valor": 18, "nome": "Golpe Devastador"}
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + (4 if self.em_frenesi else 0),
+                "nome": "Golpe Devastador",
+                "intent_enum": Intent.ATTACK
+            }
+        self.historico_acoes.append(self.intencao["tipo"])
         return self.intencao
+
 
 class BossDevorador(Inimigo):
     def __init__(self):
-        super().__init__("Devorador de Mentes (CHEFE)", vida_maxima=200)
-    
-    def definir_intencao(self):
-        # Boss: Drena sanidade, bate forte, e se defende
+        super().__init__("Devorador de Mentes (CHEFE)", vida_maxima=200, dano_base=15, bloqueio_base=18)
+
+    def definir_intencao(self, jogador=None):
+        fase = self.checar_fases()
+        if fase == "desespero":
+            self.intencao = {
+                "tipo": "defesa",
+                "valor": 30,
+                "nome": "Carapaça do Infinito",
+                "intent_enum": Intent.BLOCK
+            }
+            self.historico_acoes.append("defesa")
+            return self.intencao
+
         ciclo = self.turnos_ativos % 4
         if ciclo == 0:
-            self.intencao = {"tipo": "dano_sanidade", "valor": 20, "nome": "Pesadelo Indescritível"}
+            self.intencao = {
+                "tipo": "dano_sanidade",
+                "valor": 15,
+                "nome": "Pesadelo Indescritível",
+                "intent_enum": Intent.DEBUFF
+            }
         elif ciclo == 1:
-            self.intencao = {"tipo": "ataque", "valor": 12, "nome": "Tentáculo Brutal"}
+            dano = self.dano_base + (5 if self.em_frenesi else 0)
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": dano,
+                "nome": "Tentáculo Brutal",
+                "intent_enum": Intent.ATTACK
+            }
         elif ciclo == 2:
-            self.intencao = {"tipo": "defesa", "valor": 20, "nome": "Carapaça Astral"}
+            self.intencao = {
+                "tipo": "status",
+                "status_tipo": "queimadura",
+                "nome": "Distorção Mental",
+                "intent_enum": Intent.STATUS
+            }
         else:
-            self.intencao = {"tipo": "ataque", "valor": 25, "nome": "Consumir Realidade"}
+            dano = self.dano_base + 8 + (5 if self.em_frenesi else 0)
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": dano,
+                "nome": "Consumir Realidade",
+                "intent_enum": Intent.ATTACK
+            }
+        self.historico_acoes.append(self.intencao["tipo"])
         return self.intencao
+
 
 def gerar_inimigo(dificuldade="normal"):
     if dificuldade == "normal":
@@ -142,4 +326,4 @@ def gerar_inimigo(dificuldade="normal"):
         return GuardiaoElite()
     elif dificuldade == "boss":
         return BossDevorador()
-
+    return Cultista()
