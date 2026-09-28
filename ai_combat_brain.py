@@ -1,4 +1,6 @@
+import random
 from intent_system import Intent
+from game_engine import STATE_COMBAT
 
 
 class AICombatBrain:
@@ -109,6 +111,8 @@ class AICombatBrain:
         cartas_jogaveis = [
             (idx, c) for idx, c in enumerate(p.mao)
             if c.custo_energia <= p.energia
+            and not (getattr(c, "custo_hp", 0) > 0 and p.vida <= getattr(c, "custo_hp", 0))
+            and c.nome not in ("Queimadura", "Ferimento")  # Status cards - não jogáveis utilmente
         ]
 
         if not cartas_jogaveis:
@@ -182,11 +186,13 @@ class AICombatBrain:
 
                 # Rollout rápido até profundidade_max
                 depth = 0
-                while depth < self.profundidade_max and clone_engine.state.state == "combat":
+                while depth < self.profundidade_max and clone_engine.state.state == STATE_COMBAT:
                     p_clone = clone_engine.state.protagonista
                     jogaveis = [
                         i for i, c in enumerate(p_clone.mao)
                         if c.custo_energia <= p_clone.energia
+                        and not (getattr(c, "custo_hp", 0) > 0 and p_clone.vida <= getattr(c, "custo_hp", 0))
+                        and c.nome not in ("Queimadura", "Ferimento")
                     ]
                     if not jogaveis or p_clone.energia <= 0:
                         clone_engine.encerrar_turno_jogador()
