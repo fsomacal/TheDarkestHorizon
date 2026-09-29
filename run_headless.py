@@ -32,7 +32,17 @@ def executar_uma_run(combat_brain, macro_brain, seed=None, max_turnos_combate=40
         # Combate
         elif st == STATE_COMBAT:
             turnos_combate = 0
+            acoes_este_turno = 0
+            max_acoes_por_turno = 20
             while engine.state.state == STATE_COMBAT and turnos_combate < max_turnos_combate:
+                acoes_este_turno += 1
+                if acoes_este_turno > max_acoes_por_turno:
+                    engine.encerrar_turno_jogador()
+                    turnos_combate += 1
+                    turnos_totais += 1
+                    acoes_este_turno = 0
+                    continue
+
                 acao, param = combat_brain.decidir_acao(engine)
 
                 if acao == "pocao":
@@ -40,11 +50,18 @@ def executar_uma_run(combat_brain, macro_brain, seed=None, max_turnos_combate=40
                 elif acao == "reroll":
                     engine.usar_reroll()
                 elif acao == "jogar_carta":
-                    engine.jogar_carta(param)
+                    sucesso = engine.jogar_carta(param)
+                    if not sucesso:
+                        # Se falhou em jogar a carta, encerra o turno para evitar loop infinito
+                        engine.encerrar_turno_jogador()
+                        turnos_combate += 1
+                        turnos_totais += 1
+                        acoes_este_turno = 0
                 elif acao == "encerrar":
                     engine.encerrar_turno_jogador()
                     turnos_combate += 1
                     turnos_totais += 1
+                    acoes_este_turno = 0
 
             if turnos_combate >= max_turnos_combate and engine.state.state == STATE_COMBAT:
                 # Timeout de combate

@@ -5,6 +5,9 @@ import random
 from classes.protagonista import Protagonista
 from classes.inimigo import gerar_inimigo
 from classes.carta import Carta
+from map_system import MapSystem
+from blessings import OPCOES_BENCAOS, aplicar_bencao
+from potions import criar_pocao_sangue, criar_pocao_escudo, criar_pocao_dano
 
 try:
     from cartas_pool import carregar_todas_as_cartas
@@ -88,6 +91,7 @@ font_title = load_font(FONT_FAMILY, 42, bold=True)
 # ==============================================================
 
 STATE_START = 0
+STATE_BLESSING = 8
 STATE_MAP = 1
 STATE_COMBAT_PLAYER = 2
 STATE_COMBAT_ENEMY = 3
@@ -232,28 +236,13 @@ class GameState:
         self.protagonista = Protagonista("Herói")
         self.inimigo = None
 
-        # Deck inicial
-        for _ in range(3):
-            self.protagonista.adicionar_carta(
-                Carta("Golpe Padrão", 1, dano=6,
-                      descricao="Causa 6 de Dano.", raridade="Comum")
-            )
+        # Poções iniciais
+        self.protagonista.pocoes[0] = criar_pocao_sangue()
+        self.protagonista.pocoes[1] = criar_pocao_escudo()
 
-        for _ in range(3):
-            self.protagonista.adicionar_carta(
-                Carta("Defesa", 1, bloqueio=5,
-                      descricao="Ganha 5 de Bloqueio.", raridade="Comum")
-            )
-
-        # Mapa
-        self.map_nodes = [
-            {"tipo": "combate", "dificuldade": "normal", "feito": False},
-            {"tipo": "fogueira", "feito": False},
-            {"tipo": "combate", "dificuldade": "elite", "feito": False},
-            {"tipo": "fogueira", "feito": False},
-            {"tipo": "combate", "dificuldade": "boss", "feito": False},
-        ]
-
+        # Mapa procedural em árvore de 15 andares
+        self.map_system = MapSystem()
+        self.map_nodes = []  # mantido para compatibilidade se necessário
         self.current_node_index = 0
 
         self.msg_flutuante = ""
@@ -447,6 +436,25 @@ class GameState:
             draw_energy_orb(screen, cx, cy, 9, filled=(i < energy))
 
         self.render_text(screen, f"{energy}/{max_energy}", font_tiny, CYAN, 222 + max_energy * 26, 72)
+
+        # Slots de Poções (2 slots no painel do jogador)
+        self.potion_rects = []
+        poc_start_x = 345
+        for p_idx in range(2):
+            poc_r = pygame.Rect(poc_start_x + p_idx * 40, 64, 34, 28)
+            self.potion_rects.append(poc_r)
+            pocao = self.protagonista.pocoes[p_idx] if p_idx < len(self.protagonista.pocoes) else None
+            
+            p_hover = poc_r.collidepoint(pygame.mouse.get_pos())
+            if pocao:
+                p_border = RED if pocao.efeito_tipo == "cura" else (BLUE if pocao.efeito_tipo == "bloqueio" else ORANGE)
+                p_bg = (40, 24, 28) if pocao.efeito_tipo == "cura" else (22, 32, 45)
+                draw_round_rect(screen, (55, 30, 36) if p_hover else p_bg, poc_r, 6, p_border, 2 if p_hover else 1)
+                sigla = "HP" if pocao.efeito_tipo == "cura" else ("BLQ" if pocao.efeito_tipo == "bloqueio" else "DMG")
+                self.render_text(screen, sigla, font_tiny, WHITE, poc_r.centerx, poc_r.centery, center=True)
+            else:
+                draw_round_rect(screen, (22, 24, 32), poc_r, 6, (50, 52, 65), 1)
+                self.render_text(screen, "VAGO", font_tiny, (75, 78, 92), poc_r.centerx, poc_r.centery, center=True)
 
         # ---------------- ENEMY PANEL ----------------
         if self.inimigo:
@@ -710,126 +718,112 @@ class GameState:
     # Mapa
     # ----------------------------------------------------------
 
+    # ----------------------------------------------------------
+    # Mapa Procedural (15 Andares)
+    # ----------------------------------------------------------
+
     def render_map(self):
-        self.render_text(screen, "MAPA DA RUÍNA", font_title, WHITE, WIDTH // 2, 55, center=True)
-        self.render_text(screen, "Escolha seu caminho através do abismo", font_small, GRAY, WIDTH // 2, 98, center=True)
+        self.render_text(screen, "MAPA DA RUÍNA", font_title, WHITE, WIDTH // 2, 45, center=True)
+        no_atual = getattr(self.map_system, "no_atual", None)
+        andar_atual = getattr(no_atual, "andar", 0) if no_atual else 0
+        self.render_text(screen, f"ATO 1   •   ANDAR {andar_atual} / 15", font_small, CYAN, WIDTH // 2, 85, center=True)
 
-        line_y = 220
-        start_x = 180
-        spacing = 210
+        mouse = pygame.mouse.get_pos()
+        self.map_clickable_nodes = []  # Lista de (rect, node)
 
-        # Conexões
-        for i in range(len(self.map_nodes) - 1):
-            x1 = start_x + i * spacing
-            x2 = start_x + (i + 1) * spacing
-            completed = self.map_nodes[i]["feito"]
-            line_color = (65, 180, 105) if completed else (55, 58, 75)
-            pygame.draw.line(screen, line_color, (x1, line_y), (x2, line_y), 4)
+        # Janela de visualização: mostra 4 andares por vez centrados no progresso
+        start_andar = max(0, min(andar_atual, 15 - 3))
+        end_andar = min(15, start_andar + 3)
 
-        # Nós do mapa
-        for i, node in enumerate(self.map_nodes):
-            x = start_x + i * spacing
-            y = line_y
-            tipo = node["tipo"]
-            dificuldade = node.get("dificuldade", "normal")
-            feito = node["feito"]
-            is_current = (i == self.current_node_index)
+        col_spacing = 260
+        start_x = 220
 
-            radius = 42
-            if feito:
-                node_bg = (20, 38, 28)
-                ring_color = GREEN
-            elif is_current:
-                node_bg = (38, 34, 22)
-                ring_color = GOLD
-            else:
-                node_bg = (22, 24, 34)
-                ring_color = (65, 68, 85)
+        # Desenha conexões primeiro
+        for a in range(start_andar, end_andar):
+            nos_origem = self.map_system.obter_nos_andar(a)
+            nos_dest = self.map_system.obter_nos_andar(a + 1)
+            x1 = start_x + (a - start_andar) * col_spacing
+            x2 = start_x + (a + 1 - start_andar) * col_spacing
 
-            pygame.draw.circle(screen, node_bg, (x, y), radius)
-            pygame.draw.circle(screen, ring_color, (x, y), radius, 3 if not is_current else 4)
-            if is_current:
-                pygame.draw.circle(screen, (140, 115, 45), (x, y), radius + 6, 1)
+            for i1, no1 in enumerate(nos_origem):
+                y1 = 200 + i1 * 130
+                for i2, no2 in enumerate(nos_dest):
+                    if no2.node_id in no1.conexoes:
+                        y2 = 200 + i2 * 130
+                        line_col = GREEN if no1.feito else ((65, 70, 90) if no1 == no_atual else (40, 42, 55))
+                        pygame.draw.line(screen, line_col, (x1, y1), (x2, y2), 3 if no1.feito or no1 == no_atual else 2)
 
-            # Ícone vetorial garantido sem depender de emojis de fonte
-            if feito:
-                draw_icon_check(screen, x, y, 14, GREEN)
-            else:
-                icon_color = GOLD if is_current else (150, 155, 175)
-                if tipo == "combate":
-                    if dificuldade == "boss":
-                        draw_icon_crown(screen, x, y, 16, RED if is_current else icon_color)
-                    elif dificuldade == "elite":
-                        draw_icon_skull(screen, x, y, 15, RED if is_current else icon_color)
-                    else:
-                        draw_icon_sword(screen, x, y, 14, icon_color)
-                elif tipo == "fogueira":
-                    draw_icon_flame(screen, x, y, 15, GOLD if is_current else icon_color)
+        # Desenha nós
+        proximos_validos = self.map_system.obter_proximos_nos_validos()
+        ids_validos = [n.node_id for n in proximos_validos]
 
-            # Badge do nó
-            if tipo == "combate":
-                if dificuldade == "boss":
-                    label = "BOSS"
-                    badge_color = RED
-                elif dificuldade == "elite":
-                    label = "ELITE"
-                    badge_color = (220, 120, 50)
+        for a in range(start_andar, end_andar + 1):
+            nos_andar = self.map_system.obter_nos_andar(a)
+            x = start_x + (a - start_andar) * col_spacing
+
+            for i, no in enumerate(nos_andar):
+                y = 200 + i * 130
+                is_current = (no == no_atual)
+                is_valid_next = (no.node_id in ids_validos)
+                is_done = no.feito
+
+                radius = 36
+                node_rect = pygame.Rect(x - radius, y - radius, radius * 2, radius * 2)
+                hover = node_rect.collidepoint(mouse)
+
+                if is_done:
+                    bg = (20, 38, 28)
+                    ring = GREEN
+                elif is_current:
+                    bg = (40, 36, 22)
+                    ring = GOLD
+                elif is_valid_next:
+                    bg = (35, 45, 65) if hover else (25, 32, 48)
+                    ring = CYAN if hover else BLUE
+                    self.map_clickable_nodes.append((node_rect, no))
                 else:
-                    label = "COMBATE"
-                    badge_color = (130, 135, 155)
-            elif tipo == "fogueira":
-                label = "FOGUEIRA"
-                badge_color = GOLD
-            else:
-                label = tipo.upper()
-                badge_color = GRAY
+                    bg = (20, 22, 30)
+                    ring = (50, 52, 65)
 
-            badge_w = font_tiny.size(label)[0] + 18
-            badge_rect = pygame.Rect(x - badge_w // 2, y + 54, badge_w, 20)
-            draw_round_rect(screen, (22, 25, 36), badge_rect, 6, badge_color if is_current else (55, 58, 72), 1)
-            self.render_text(screen, label, font_tiny, WHITE if is_current else GRAY, x, y + 64, center=True)
+                pygame.draw.circle(screen, bg, (x, y), radius)
+                pygame.draw.circle(screen, ring, (x, y), radius, 3 if (is_current or hover) else 2)
+                if is_valid_next:
+                    pygame.draw.circle(screen, CYAN, (x, y), radius + 5, 1)
 
-        # Painel de Encontro / Progresso
-        panel_rect = pygame.Rect(WIDTH // 2 - 260, 375, 520, 125)
-        draw_round_rect(screen, PANEL, panel_rect, 12, (62, 66, 88), 2)
+                # Ícone
+                if is_done:
+                    draw_icon_check(screen, x, y, 12, GREEN)
+                else:
+                    ic_col = GOLD if is_current else (CYAN if is_valid_next else GRAY)
+                    if no.tipo == "boss":
+                        draw_icon_crown(screen, x, y, 16, RED)
+                    elif no.tipo == "elite":
+                        draw_icon_skull(screen, x, y, 14, RED if is_valid_next else ic_col)
+                    elif no.tipo == "fogueira":
+                        draw_icon_flame(screen, x, y, 14, GOLD)
+                    elif no.tipo == "loja":
+                        draw_icon_crown(screen, x, y, 12, GOLD)
+                    else:
+                        draw_icon_sword(screen, x, y, 13, ic_col)
 
-        cur_node = self.map_nodes[min(self.current_node_index, len(self.map_nodes) - 1)]
-        cur_tipo = cur_node["tipo"]
-        cur_dif = cur_node.get("dificuldade", "")
+                # Badge label
+                label = no.tipo.upper()
+                bw = font_tiny.size(label)[0] + 14
+                b_r = pygame.Rect(x - bw // 2, y + 44, bw, 18)
+                draw_round_rect(screen, (20, 22, 32), b_r, 5, ring, 1)
+                self.render_text(screen, label, font_tiny, WHITE if (is_current or is_valid_next) else GRAY, x, y + 53, center=True)
 
-        if cur_tipo == "combate":
-            if cur_dif == "boss":
-                enc_title = "CONFRONTO FINAL: O GUARDIÃO DO HORIZONTE"
-                enc_desc = "Uma presença esmagadora aguarda. Prepare suas melhores estratégias."
-            elif cur_dif == "elite":
-                enc_title = "COMBATE ELITE: ABERRAÇÃO SOMBRIA"
-                enc_desc = "Inimigo de alto poder. Recompensas lendárias o aguardam."
-            else:
-                enc_title = "ENCONTRO: INIMIGO DA RUÍNA"
-                enc_desc = "Uma criatura bloqueia sua passagem. Derrote-a para avançar."
-        elif cur_tipo == "fogueira":
-            enc_title = "REFÚGIO: FOGUEIRA ANCESTRAL"
-            enc_desc = "Um local de calma e calor no meio da loucura. Descanse ou medite."
+        # Painel Informativo na base
+        info_rect = pygame.Rect(WIDTH // 2 - 320, HEIGHT - 130, 640, 95)
+        draw_round_rect(screen, PANEL, info_rect, 10, (55, 60, 80), 2)
+        if proximos_validos:
+            self.render_text(screen, "ESCOLHA SEU PRÓXIMO DESTINO", font_medium, GOLD, WIDTH // 2, HEIGHT - 110, center=True)
+            self.render_text(screen, "Clique em um dos nós iluminados em azul para avançar.", font_small, WHITE, WIDTH // 2, HEIGHT - 82, center=True)
+            self.render_text(screen, f"Caminhos disponíveis: {len(proximos_validos)}", font_tiny, GRAY, WIDTH // 2, HEIGHT - 55, center=True)
         else:
-            enc_title = "EVENTO DESCONHECIDO"
-            enc_desc = "O destino guarda segredos insondáveis."
+            self.render_text(screen, "DESTINO ALCANÇADO!", font_medium, GREEN, WIDTH // 2, HEIGHT - 85, center=True)
 
-        self.render_text(screen, f"ATO 1   •   NÓ {self.current_node_index + 1}/{len(self.map_nodes)}", font_small, CYAN, WIDTH // 2, 400, center=True)
-        self.render_text(screen, enc_title, font_medium, GOLD if is_current else WHITE, WIDTH // 2, 430, center=True)
-        self.render_text(screen, enc_desc, font_tiny, GRAY, WIDTH // 2, 462, center=True)
-
-        btn_y = 560
-        btn = draw_button(
-            "AVANÇAR",
-            WIDTH // 2 - 110,
-            btn_y,
-            220,
-            52,
-            hover=pygame.Rect(WIDTH // 2 - 110, btn_y, 220, 52).collidepoint(pygame.mouse.get_pos()),
-            enabled=self.current_node_index < len(self.map_nodes),
-            accent_color=GOLD
-        )
-        return btn
+        return None
 
     # ----------------------------------------------------------
     # Recompensas
@@ -963,6 +957,69 @@ def render_start(game):
 
 
 # ==============================================================
+# BÊNÇÃO INICIAL (ANDAR 0)
+# ==============================================================
+
+def render_blessings(game):
+    screen.fill(BG)
+    game.render_text(screen, "ESCOLHA DA BÊNÇÃO ANCESTRAL", font_title, GOLD, WIDTH // 2, 85, center=True)
+    game.render_text(screen, "Antes de adentrar a ruína, as antigas entidades oferecem uma dádiva.", font_medium, WHITE, WIDTH // 2, 140, center=True)
+    game.render_text(screen, "Escolha com sabedoria. Cada bênção molda o início de sua jornada.", font_tiny, GRAY, WIDTH // 2, 175, center=True)
+
+    card_w = 260
+    card_h = 320
+    gap = 40
+    total_w = len(OPCOES_BENCAOS) * card_w + (len(OPCOES_BENCAOS) - 1) * gap
+    start_x = (WIDTH - total_w) // 2
+
+    mouse = pygame.mouse.get_pos()
+    clicked_bencao = None
+
+    for i, opcao in enumerate(OPCOES_BENCAOS):
+        x = start_x + i * (card_w + gap)
+        y = 230
+        card_rect = pygame.Rect(x, y, card_w, card_h)
+        hover = card_rect.collidepoint(mouse)
+
+        if hover:
+            shadow_r = pygame.Rect(x + 4, y + 6, card_w, card_h)
+            draw_round_rect(screen, (8, 9, 14), shadow_r, 12)
+
+        bg_col = (38, 40, 56) if hover else (26, 28, 38)
+        border_col = GOLD if hover else (65, 70, 90)
+        draw_round_rect(screen, bg_col, card_rect, 12, border_col, 2 if hover else 1)
+
+        # Ícone de bênção
+        icon_cx = card_rect.centerx
+        icon_cy = y + 55
+        if opcao["id"] == "vida_maxima":
+            draw_icon_shield(screen, icon_cx, icon_cy, 18, RED)
+        elif opcao["id"] == "tributo_ouro":
+            draw_icon_crown(screen, icon_cx, icon_cy, 18, GOLD)
+        else:
+            draw_icon_flame(screen, icon_cx, icon_cy, 18, PURPLE)
+
+        # Nome da bênção
+        game.render_text(screen, opcao["nome"], font_medium, GOLD if hover else WHITE, card_rect.centerx, y + 115, center=True)
+
+        # Detalhe badge
+        badge_w = font_tiny.size(opcao["detalhe"])[0] + 16
+        b_rect = pygame.Rect(card_rect.centerx - badge_w // 2, y + 148, badge_w, 22)
+        draw_round_rect(screen, (18, 20, 28), b_rect, 5, CYAN if hover else GRAY, 1)
+        game.render_text(screen, opcao["detalhe"], font_tiny, CYAN if hover else GRAY, b_rect.centerx, b_rect.centery, center=True)
+
+        # Descrição explicativa
+        game.render_text(screen, opcao["descricao"], font_small, (190, 195, 210), card_rect.centerx, y + 205, center=True, max_width=card_w - 30)
+
+        # Botão selecionar
+        btn_sel = draw_button("ESCOLHER", card_rect.centerx - 75, y + 260, 150, 40, hover=hover, accent_color=GOLD)
+        if hover:
+            clicked_bencao = opcao["id"]
+
+    return clicked_bencao
+
+
+# ==============================================================
 # COMBATE
 # ==============================================================
 
@@ -1022,13 +1079,27 @@ def render_combat_player(game):
     draw_round_rect(screen, (24, 26, 36), draw_pile_rect, 8, (55, 60, 78), 1)
     game.render_text(screen, f"BARALHO: {len(deck)}", font_small, CYAN, draw_pile_rect.centerx, draw_pile_rect.centery, center=True)
 
-    # Discard Pile Pill (Bottom Right, left of End Turn)
-    discard_rect = pygame.Rect(WIDTH - 380, HEIGHT - 64, 150, 42)
+    # Discard Pile Pill
+    discard_rect = pygame.Rect(WIDTH - 530, HEIGHT - 64, 130, 42)
     draw_round_rect(screen, (24, 26, 36), discard_rect, 8, (55, 60, 78), 1)
     game.render_text(screen, f"DESCARTE: {len(descarte)}", font_small, GRAY, discard_rect.centerx, discard_rect.centery, center=True)
 
+    # Reroll (Mudar Mão) Button
+    rerolls = getattr(game.protagonista, "rerolls_disponiveis", 0)
+    reroll_rect = pygame.Rect(WIDTH - 380, HEIGHT - 66, 170, 46)
+    btn_reroll = draw_button(
+        f"REROLL ({rerolls}/1)",
+        reroll_rect.x,
+        reroll_rect.y,
+        reroll_rect.w,
+        reroll_rect.h,
+        hover=reroll_rect.collidepoint(pygame.mouse.get_pos()),
+        enabled=(rerolls > 0),
+        accent_color=GOLD if rerolls > 0 else None
+    )
+
     # End Turn Button (Bottom Right)
-    end_rect = pygame.Rect(WIDTH - 210, HEIGHT - 66, 180, 46)
+    end_rect = pygame.Rect(WIDTH - 195, HEIGHT - 66, 175, 46)
     btn_end = draw_button(
         "ENCERRAR TURNO",
         end_rect.x,
@@ -1076,7 +1147,7 @@ def render_combat_player(game):
     else:
         game.hovered_card = None
 
-    return btn_end
+    return btn_end, btn_reroll
 
 
 def render_enemy_turn(game):
@@ -1155,62 +1226,71 @@ def run_game(ai_player=None):
             btn = render_start(game)
 
             if clicked and btn.collidepoint(mouse_pos):
-                game.state = STATE_MAP
+                game.state = STATE_BLESSING
 
         # ======================================================
-        # MAP
+        # BLESSING (ANDAR 0)
+        # ======================================================
+
+        elif game.state == STATE_BLESSING:
+
+            bencao_id = render_blessings(game)
+
+            if clicked and bencao_id:
+                sucesso = aplicar_bencao(bencao_id, game.protagonista)
+                if sucesso:
+                    if game.map_system.no_atual:
+                        game.map_system.no_atual.feito = True
+                    game.mostrar_mensagem(f"✦ Dádiva concedida: {game.protagonista.bencao_inicial}!", 75)
+                    game.state = STATE_MAP
+
+        # ======================================================
+        # MAP (PROCEDURAL 15 FLOORS)
         # ======================================================
 
         elif game.state == STATE_MAP:
 
             screen.fill(BG)
 
-            btn = game.render_map()
+            game.render_map()
 
-            if clicked and btn.collidepoint(mouse_pos):
+            if clicked and hasattr(game, "map_clickable_nodes"):
+                for n_rect, no in game.map_clickable_nodes:
+                    if n_rect.collidepoint(mouse_pos):
+                        sucesso = game.map_system.avancar_para(no.node_id)
+                        if sucesso:
+                            if no.tipo in ["combate", "elite", "boss"]:
+                                game.inimigo = gerar_inimigo(no.dificuldade)
+                                game.protagonista.recuperar_energia()
+                                game.protagonista.bloqueio = 0
 
-                if game.current_node_index < len(game.map_nodes):
+                                # Reseta a mão
+                                if hasattr(game.protagonista, "descarte"):
+                                    game.protagonista.descarte.extend(game.protagonista.mao)
+                                game.protagonista.mao.clear()
 
-                    node = game.map_nodes[
-                        game.current_node_index
-                    ]
+                                if not game.protagonista.baralho:
+                                    game.protagonista.baralho = game.protagonista.descarte.copy()
+                                    game.protagonista.descarte.clear()
 
-                    if node["tipo"] == "combate":
+                                random.shuffle(game.protagonista.baralho)
+                                game.protagonista.inicio_turno()
+                                game.inimigo.definir_intencao(game.protagonista)
 
-                        game.inimigo = gerar_inimigo(
-                            node["dificuldade"]
-                        )
+                                game.state = STATE_COMBAT_PLAYER
 
-                        game.protagonista.recuperar_energia()
-                        game.protagonista.bloqueio = 0
-
-                        # Reseta a mão
-                        if hasattr(game.protagonista, "descarte"):
-                            game.protagonista.descarte.extend(
-                                game.protagonista.mao
-                            )
-
-                        game.protagonista.mao.clear()
-
-                        if not game.protagonista.baralho:
-                            game.protagonista.baralho = (
-                                game.protagonista.descarte.copy()
-                            )
-                            game.protagonista.descarte.clear()
-
-                        random.shuffle(game.protagonista.baralho)
-
-                        game.protagonista.inicio_turno()
-                        game.inimigo.definir_intencao()
-
-                        game.state = STATE_COMBAT_PLAYER
-
-                    elif node["tipo"] == "fogueira":
-
-                        game.state = STATE_CAMPFIRE
-
-                else:
-                    game.state = STATE_VICTORY
+                            elif no.tipo == "fogueira":
+                                game.state = STATE_CAMPFIRE
+                            elif no.tipo == "evento":
+                                game.protagonista.curar(10)
+                                game.map_system.no_atual.feito = True
+                                game.mostrar_mensagem("✦ Evento místico restaurou 10 HP!", 60)
+                            elif no.tipo == "loja":
+                                game.protagonista.ouro = max(0, game.protagonista.ouro - 40)
+                                game.protagonista.adicionar_pocao(criar_pocao_sangue())
+                                game.map_system.no_atual.feito = True
+                                game.mostrar_mensagem("✦ Loja do Abismo: comprou 1 Poção de Sangue!", 60)
+                        break
 
         # ======================================================
         # CAMPFIRE
@@ -1266,15 +1346,15 @@ def run_game(ai_player=None):
             if clicked:
                 if hover_rest:
                     game.protagonista.curar(int(game.protagonista.vida_maxima * 0.3))
-                    game.map_nodes[game.current_node_index]["feito"] = True
-                    game.current_node_index += 1
+                    if game.map_system.no_atual:
+                        game.map_system.no_atual.feito = True
                     game.state = STATE_MAP
 
                 elif hover_medit:
                     if hasattr(game.protagonista, "alterar_sanidade"):
                         game.protagonista.alterar_sanidade(40)
-                    game.map_nodes[game.current_node_index]["feito"] = True
-                    game.current_node_index += 1
+                    if game.map_system.no_atual:
+                        game.map_system.no_atual.feito = True
                     game.state = STATE_MAP
 
         # ======================================================
@@ -1285,16 +1365,38 @@ def run_game(ai_player=None):
 
             screen.fill(BG)
 
-            end_btn = render_combat_player(game)
+            end_btn, reroll_btn = render_combat_player(game)
 
             if clicked and end_btn.collidepoint(mouse_pos):
                 # Descarta as cartas restantes da mão ao encerrar o turno
+                if hasattr(game.protagonista, "processar_status_fim_turno"):
+                    game.protagonista.processar_status_fim_turno()
                 if hasattr(game.protagonista, "descarte"):
                     game.protagonista.descarte.extend(game.protagonista.mao)
                 game.protagonista.mao.clear()
 
                 game.enemy_turn_timer = 45
                 game.state = STATE_COMBAT_ENEMY
+
+            elif clicked and reroll_btn.collidepoint(mouse_pos):
+                sucesso = game.protagonista.usar_reroll()
+                if sucesso:
+                    game.mostrar_mensagem("🔄 Mão descartada e 5 novas cartas compradas!", 60)
+                else:
+                    game.mostrar_mensagem("❌ Reroll indisponível neste turno!", 60)
+
+            # Clique nos slots de poções
+            if clicked and hasattr(game, "potion_rects"):
+                for p_idx, p_rect in enumerate(game.potion_rects):
+                    if p_rect.collidepoint(mouse_pos):
+                        pocao = game.protagonista.pocoes[p_idx] if p_idx < len(game.protagonista.pocoes) else None
+                        if pocao:
+                            sucesso = game.protagonista.usar_pocao(p_idx, game.inimigo)
+                            if sucesso:
+                                game.mostrar_mensagem(f"🧪 {pocao.nome} usada!", 60)
+                                if not game.inimigo.esta_vivo():
+                                    game.gerar_recompensas()
+                                    game.state = STATE_REWARD
 
             # Clique nas cartas
             mao = getattr(game.protagonista, "mao", [])
@@ -1397,8 +1499,12 @@ def run_game(ai_player=None):
 
                 if clicked:
                     game.protagonista.adicionar_carta(carta)
-                    game.map_nodes[game.current_node_index]["feito"] = True
-                    game.current_node_index += 1
+                    if game.map_system.no_atual:
+                        game.map_system.no_atual.feito = True
+                        if game.map_system.no_atual.tipo == "boss":
+                            game.finalizar_encontro()
+                            game.state = STATE_VICTORY
+                            continue
                     game.finalizar_encontro()
                     game.state = STATE_MAP
 
@@ -1413,8 +1519,12 @@ def run_game(ai_player=None):
             )
 
             if clicked and btn_skip.collidepoint(mouse_pos):
-                game.map_nodes[game.current_node_index]["feito"] = True
-                game.current_node_index += 1
+                if game.map_system.no_atual:
+                    game.map_system.no_atual.feito = True
+                    if game.map_system.no_atual.tipo == "boss":
+                        game.finalizar_encontro()
+                        game.state = STATE_VICTORY
+                        continue
                 game.finalizar_encontro()
                 game.state = STATE_MAP
 
