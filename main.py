@@ -6,5 +6,4 @@ def main():
     gui.run_game(ai_player=None)
 
 if __name__ == "__main__":
-    main()
-c
+    main()

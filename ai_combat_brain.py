@@ -102,6 +102,10 @@ class AICombatBrain:
                     dano = inimigo.calcular_dano_causado(intencao.get("valor", 0))
                     if dano >= p.vida + p.bloqueio and pocao.efeito_tipo == "bloqueio":
                         return ("pocao", i)
+                # Poção de sanidade se Insanidade grave
+                if pocao.efeito_tipo == "sanidade" and getattr(p, "sanidade", 100) <= 50:
+                    return ("pocao", i)
+
 
         # 2. Avaliador de mão e Reroll no início do turno
         if self.deve_usar_reroll(p, inimigo):

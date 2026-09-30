@@ -81,12 +81,35 @@ class Protagonista(Personagem):
             print("⚠️ Cura reduzida pela metade devido à Insanidade Grave!")
         super().curar(quantidade)
 
+    def adicionar_reliquia(self, reliquia):
+        """Adiciona uma relíquia e dispara seu hook ao_obter."""
+        if isinstance(reliquia, str):
+            try:
+                from relics import obter_reliquia_por_id
+                r_obj = obter_reliquia_por_id(reliquia)
+                if r_obj:
+                    reliquia = r_obj
+            except Exception:
+                pass
+
+        self.reliquias.append(reliquia)
+        if hasattr(reliquia, "ao_obter"):
+            reliquia.ao_obter(self)
+        nome = getattr(reliquia, "nome", str(reliquia))
+        print(f"🎁 {self.nome} obteve a relíquia: {nome}!")
+
     def receber_dano(self, dano):
+        # Permite que relíquias modifiquem o dano recebido antes da insanidade
+        for r in self.reliquias:
+            if hasattr(r, "ao_receber_dano"):
+                dano = r.ao_receber_dano(self, dano)
+
         mult = self.obter_multiplicador_dano_recebido()
         if mult > 1.0:
             dano = int(dano * mult)
             print(f"💥 Dano ampliado pela Sanidade (x{mult})!")
         super().receber_dano(dano)
+
 
     def adicionar_carta(self, carta):
         self.baralho.append(carta)
@@ -150,6 +173,12 @@ class Protagonista(Personagem):
                 print(f"☠️ {carta.nome} foi EXILADA.")
             else:
                 self.descarte.append(carta)
+
+            # Notifica relíquias sobre a carta jogada
+            for r in self.reliquias:
+                if hasattr(r, "ao_jogar_carta"):
+                    r.ao_jogar_carta(carta, self, alvo)
+
             return True
 
         return False
@@ -182,6 +211,21 @@ class Protagonista(Personagem):
             if carta.nome == "Queimadura":
                 print(f"🔥 Queimadura na mão causou 2 de dano a {self.nome}!")
                 self.receber_dano_direto(2)
+        for r in self.reliquias:
+            if hasattr(r, "ao_fim_turno"):
+                r.ao_fim_turno(self)
+
+    def ao_iniciar_combate(self, inimigo):
+        """Dispara gatilhos de início de combate para relíquias."""
+        for r in self.reliquias:
+            if hasattr(r, "ao_iniciar_combate"):
+                r.ao_iniciar_combate(self, inimigo)
+
+    def ao_vencer_combate(self):
+        """Dispara gatilhos de vitória de combate para relíquias."""
+        for r in self.reliquias:
+            if hasattr(r, "ao_vencer_combate"):
+                r.ao_vencer_combate(self)
 
     def inicio_turno(self):
         super().inicio_turno()
@@ -189,7 +233,11 @@ class Protagonista(Personagem):
         self.descarte.extend(self.mao)
         self.mao.clear()
         self.comprar_cartas(5)
+        for r in self.reliquias:
+            if hasattr(r, "ao_iniciar_turno"):
+                r.ao_iniciar_turno(self)
         print(f"\n🔔 {self.nome} iniciou o turno!")
+
 
     def clone(self):
         """Retorna uma cópia independente e completa do protagonista."""

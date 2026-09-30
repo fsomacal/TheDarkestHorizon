@@ -104,15 +104,21 @@ class AIMacroBrain:
         return -1  # Pula recompensa
 
     # ==========================================================
-    # FOGUEIRA (DESCANSAR VS APRIMORAR)
+    # FOGUEIRA (DESCANSAR VS MEDITAR VS APRIMORAR)
     # ==========================================================
 
     def escolher_fogueira(self, protagonista):
-        """Decide entre curar ou aprimorar uma carta."""
+        """Decide entre curar HP, meditar para sanidade ou aprimorar uma carta."""
         pct_hp = protagonista.vida / max(1, protagonista.vida_maxima)
+        sanidade = getattr(protagonista, "sanidade", 100)
 
-        if pct_hp < 0.50:
+        # Se HP crítico (< 45%), descanso prioritário
+        if pct_hp < 0.45:
             return "descansar", None
+
+        # Se Sanidade perigosamente baixa (<= 50%), meditação é vital para evitar x2 de dano
+        if sanidade <= 50:
+            return "meditar", None
 
         # Procura a melhor carta para aprimorar (cartas não aprimoradas)
         cartas_aprimoraveis = [
@@ -121,14 +127,98 @@ class AIMacroBrain:
         ]
 
         if cartas_aprimoraveis:
-            # Prioriza ataques e habilidades incomuns/raras
             cartas_aprimoraveis.sort(
                 key=lambda x: (
-                    2 if x[1].raridade == "Rara" else 1 if x[1].raridade == "Incomum" else 0,
-                    x[1].dano + x[1].bloqueio
+                    2 if getattr(x[1], "raridade", "") == "Rara" else 1 if getattr(x[1], "raridade", "") == "Incomum" else 0,
+                    getattr(x[1], "dano", 0) + getattr(x[1], "bloqueio", 0)
                 ),
                 reverse=True
             )
             return "aprimorar", cartas_aprimoraveis[0][0]
 
-        return "descansar", None
+        if pct_hp < 0.85:
+            return "descansar", None
+
+        return "meditar", None
+
+    # ==========================================================
+    # LOJA (COMPRAS E REMOÇÃO INTELIGENTES)
+    # ==========================================================
+
+    def gerenciar_loja(self, engine):
+        """Decide compras de cartas, poções, relíquias e remoção de cartas na loja."""
+        p = engine.state.protagonista
+
+        # 1. Tenta comprar relíquia se disponível e puder pagar
+        if engine.state.loja_reliquias and p.ouro >= engine.state.loja_reliquias[0]["preco"]:
+            engine.comprar_reliquia_loja(0)
+
+        # 2. Tenta comprar poção útil se tiver espaço livre
+        if None in p.pocoes and engine.state.loja_pocoes:
+            for idx, item in enumerate(list(engine.state.loja_pocoes)):
+                if p.ouro >= item["preco"]:
+                    engine.comprar_pocao_loja(idx)
+                    break
+
+        # 3. Remoção de carta fraca (Golpe Básico ou Defesa Básica) se rico
+        if p.ouro >= engine.state.custo_remocao_carta:
+            for idx, c in enumerate(p.baralho):
+                if c.nome in ["Golpe Básico", "Defesa Básica", "Ferimento"]:
+                    engine.remover_carta_loja(idx)
+                    break
+
+        # 4. Avalia compra de cartas de alta sinergia
+        for idx in range(len(engine.state.loja_cartas) - 1, -1, -1):
+            if idx < len(engine.state.loja_cartas):
+                item = engine.state.loja_cartas[idx]
+                if p.ouro >= item["preco"]:
+                    score = avaliar_carta_para_deck(item["carta"], p.baralho)
+                    if score >= 30.0:
+                        engine.comprar_carta_loja(idx)
+
+        # Sai da loja ao terminar compras
+        engine.sair_loja()
+
+    # ==========================================================
+    # EVENTOS NARRATIVOS (AVALIAÇÃO DE RISCO / RECOMPENSA)
+    # ==========================================================
+
+    def escolher_opcao_evento(self, evento, protagonista) -> int:
+        """Seleciona a opção mais vantajosa e segura no evento atual."""
+        opcoes_validas = [
+            (idx, op) for idx, op in enumerate(evento.opcoes)
+            if op.esta_disponivel(protagonista)
+        ]
+
+        if not opcoes_validas:
+            return 0
+
+        pct_hp = protagonista.vida / max(1, protagonista.vida_maxima)
+        sanidade = getattr(protagonista, "sanidade", 100)
+
+        # Se muito ferido, prioriza opções que curam e evita sacrifício de HP
+        if pct_hp < 0.35:
+            for idx, op in opcoes_validas:
+                desc = op.descricao_efeito.lower()
+                if "cura" in desc or "recupera" in desc and "vida" in desc:
+                    return idx
+
+        # Se sanidade crítica, prioriza restaurar sanidade e evita perdas mentais
+        if sanidade <= 40:
+            for idx, op in opcoes_validas:
+                desc = op.descricao_efeito.lower()
+                if "sanidade" in desc and ("recupera" in desc or "+" in desc):
+                    return idx
+
+        # Se estiver saudável, arrisca por relíquias ou cartas raras
+        for idx, op in opcoes_validas:
+            desc = op.descricao_efeito.lower()
+            if "relíquia" in desc or "rara" in desc:
+                # Evita se o custo matar o jogador
+                if "perde" in desc and "hp" in desc and pct_hp < 0.40:
+                    continue
+                return idx
+
+        # Retorna a primeira opção disponível segura
+        return opcoes_validas[0][0]
+

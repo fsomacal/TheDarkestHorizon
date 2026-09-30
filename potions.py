@@ -17,6 +17,11 @@ class Pocao:
             protagonista.ganhar_bloqueio(self.valor)
             print(f"🧪 {protagonista.nome} usou {self.nome} e ganhou {self.valor} Bloqueio!")
             return True
+        elif self.efeito_tipo == "sanidade":
+            if hasattr(protagonista, "alterar_sanidade"):
+                protagonista.alterar_sanidade(self.valor)
+                print(f"🧪 {protagonista.nome} usou {self.nome} e recuperou {self.valor} de Sanidade!")
+                return True
         elif self.efeito_tipo == "dano" and alvo is not None:
             if hasattr(alvo, "receber_dano"):
                 alvo.receber_dano(self.valor)
@@ -42,9 +47,15 @@ def criar_pocao_dano():
     return Pocao("Poção de Dano", "Causa 20 de Dano a um alvo.", "dano", 20)
 
 
+def criar_pocao_sanidade():
+    return Pocao("Elixir da Clareza", "Restaura 30 de Sanidade.", "sanidade", 30)
+
+
 def obter_todas_as_pocoes():
     return [
         criar_pocao_sangue(),
         criar_pocao_escudo(),
-        criar_pocao_dano()
+        criar_pocao_dano(),
+        criar_pocao_sanidade()
     ]
+

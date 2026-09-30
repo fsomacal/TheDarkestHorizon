@@ -319,11 +319,235 @@ class BossDevorador(Inimigo):
         return self.intencao
 
 
+class GuerreiroEsqueleto(Inimigo):
+    """Guerreiro esqueleto balanceado com postura defensiva e contra-ataques."""
+    def __init__(self):
+        super().__init__("Guerreiro Esqueleto", vida_maxima=44, dano_base=7, bloqueio_base=8)
+
+    def definir_intencao(self, jogador=None):
+        self.checar_fases()
+        ciclo = self.turnos_ativos % 3
+        if ciclo == 0:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + (2 if self.em_frenesi else 0),
+                "nome": "Golpe com Espada",
+                "intent_enum": Intent.ATTACK
+            }
+        elif ciclo == 1:
+            self.intencao = {
+                "tipo": "defesa",
+                "valor": self.bloqueio_base + (4 if self.em_frenesi else 0),
+                "nome": "Erguer Escudo",
+                "intent_enum": Intent.BLOCK
+            }
+        else:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base - 1 + (2 if self.em_frenesi else 0),
+                "nome": "Pancada com Escudo",
+                "intent_enum": Intent.ATTACK
+            }
+            self.ganhar_bloqueio(5)
+        self.historico_acoes.append(self.intencao["tipo"])
+        return self.intencao
+
+
+class ArqueiroEsqueleto(Inimigo):
+    """Arqueiro à distância que aplica enfraquecimento e tiros múltiplos."""
+    def __init__(self):
+        super().__init__("Arqueiro Esqueleto", vida_maxima=36, dano_base=8)
+
+    def definir_intencao(self, jogador=None):
+        self.checar_fases()
+        if self.em_frenesi and self.turnos_ativos % 3 == 0:
+            self.intencao = {
+                "tipo": "status",
+                "status_tipo": "queimadura",
+                "nome": "Flecha em Chamas",
+                "intent_enum": Intent.STATUS
+            }
+        elif self.turnos_ativos % 3 == 0:
+            self.intencao = {
+                "tipo": "debuff",
+                "debuff": "fraco",
+                "valor": 2,
+                "nome": "Flecha Envenenada",
+                "intent_enum": Intent.DEBUFF
+            }
+        elif self.turnos_ativos % 3 == 1:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + 2,
+                "nome": "Tiro no Ponto Fraco",
+                "intent_enum": Intent.ATTACK
+            }
+        else:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base - 2,
+                "nome": "Disparo Rápido",
+                "intent_enum": Intent.ATTACK
+            }
+            self.ganhar_bloqueio(4)
+        self.historico_acoes.append(self.intencao["tipo"])
+        return self.intencao
+
+
+class LanceiroEsqueleto(Inimigo):
+    """Lanceiro veloz que aplica vulnerabilidade e estocadas perfurantes."""
+    def __init__(self):
+        super().__init__("Lanceiro Esqueleto", vida_maxima=48, dano_base=8, bloqueio_base=6)
+
+    def definir_intencao(self, jogador=None):
+        self.checar_fases()
+        ciclo = self.turnos_ativos % 3
+        if ciclo == 0:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + (2 if self.em_frenesi else 0),
+                "nome": "Estocada Firme",
+                "intent_enum": Intent.ATTACK
+            }
+        elif ciclo == 1:
+            self.intencao = {
+                "tipo": "defesa",
+                "valor": self.bloqueio_base + 2,
+                "nome": "Barreira da Falange",
+                "intent_enum": Intent.BLOCK
+            }
+        else:
+            self.intencao = {
+                "tipo": "debuff",
+                "debuff": "vulneravel",
+                "valor": 2,
+                "nome": "Investida Penetrante",
+                "intent_enum": Intent.DEBUFF
+            }
+        self.historico_acoes.append(self.intencao["tipo"])
+        return self.intencao
+
+
+class YamabushiElite(Inimigo):
+    """Monge corvo místico elite que canaliza força e ataca a sanidade."""
+    def __init__(self):
+        super().__init__("Tengu Yamabushi (Elite)", vida_maxima=88, dano_base=13, bloqueio_base=10)
+
+    def definir_intencao(self, jogador=None):
+        fase = self.checar_fases()
+        if fase == "desespero":
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": 22,
+                "nome": "Julgamento Ascético",
+                "intent_enum": Intent.ATTACK
+            }
+            self.historico_acoes.append("ataque")
+            return self.intencao
+
+        ciclo = self.turnos_ativos % 4
+        if ciclo == 0:
+            self.intencao = {
+                "tipo": "buff",
+                "buff": "forca",
+                "valor": 2,
+                "nome": "Meditação Mística",
+                "intent_enum": Intent.BUFF
+            }
+            self.ganhar_bloqueio(8)
+        elif ciclo == 1:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + (3 if self.em_frenesi else 0),
+                "nome": "Dança dos Ventos Cortantes",
+                "intent_enum": Intent.ATTACK
+            }
+        elif ciclo == 2:
+            self.intencao = {
+                "tipo": "dano_sanidade",
+                "valor": 12,
+                "nome": "Grito da Montanha Sagrada",
+                "intent_enum": Intent.DEBUFF
+            }
+        else:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + 4 + (3 if self.em_frenesi else 0),
+                "nome": "Lâmina Espiritual",
+                "intent_enum": Intent.ATTACK
+            }
+        self.historico_acoes.append(self.intencao["tipo"])
+        return self.intencao
+
+
+class LoboAncestralElite(Inimigo):
+    """Lobisomem albino ancestral focado em velocidade, uivo e sangria."""
+    def __init__(self):
+        super().__init__("Lobo Ancestral Albino (Elite)", vida_maxima=92, dano_base=14, bloqueio_base=8)
+
+    def definir_intencao(self, jogador=None):
+        fase = self.checar_fases()
+        if fase == "desespero":
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": 24,
+                "nome": "Ira do Predador Alfa",
+                "intent_enum": Intent.ATTACK
+            }
+            self.historico_acoes.append("ataque")
+            return self.intencao
+
+        ciclo = self.turnos_ativos % 4
+        if ciclo == 0:
+            self.intencao = {
+                "tipo": "debuff",
+                "debuff": "vulneravel",
+                "valor": 2,
+                "nome": "Uivo Aterrorizante",
+                "intent_enum": Intent.DEBUFF
+            }
+        elif ciclo == 1:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + (3 if self.em_frenesi else 0),
+                "nome": "Mordida Feroz",
+                "intent_enum": Intent.ATTACK
+            }
+            self.ganhar_bloqueio(6)
+        elif ciclo == 2:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + 3 + (3 if self.em_frenesi else 0),
+                "nome": "Garras Dilacerantes",
+                "intent_enum": Intent.ATTACK
+            }
+        else:
+            self.intencao = {
+                "tipo": "status",
+                "status_tipo": "queimadura",
+                "nome": "Frenesi Sangrento",
+                "intent_enum": Intent.STATUS
+            }
+        self.historico_acoes.append(self.intencao["tipo"])
+        return self.intencao
+
+
 def gerar_inimigo(dificuldade="normal"):
     if dificuldade == "normal":
-        return random.choice([Cultista(), Rastejante()])
+        return random.choice([
+            Cultista(),
+            Rastejante(),
+            GuerreiroEsqueleto(),
+            ArqueiroEsqueleto(),
+            LanceiroEsqueleto()
+        ])
     elif dificuldade == "elite":
-        return GuardiaoElite()
+        return random.choice([
+            GuardiaoElite(),
+            YamabushiElite(),
+            LoboAncestralElite()
+        ])
     elif dificuldade == "boss":
         return BossDevorador()
     return Cultista()
+

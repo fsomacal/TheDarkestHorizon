@@ -82,13 +82,20 @@ def executar_uma_run(combat_brain, macro_brain, seed=None, max_turnos_combate=40
 
         # Loja
         elif st == STATE_SHOP:
-            engine.sair_loja()
+            macro_brain.gerenciar_loja(engine)
 
         # Evento
         elif st == STATE_EVENT:
-            if engine.state.mapa.no_atual:
-                engine.state.mapa.no_atual.feito = True
-            engine.state.state = STATE_MAP
+            if engine.state.evento_atual:
+                opcao_idx = macro_brain.escolher_opcao_evento(
+                    engine.state.evento_atual, engine.state.protagonista
+                )
+                engine.escolher_opcao_evento(opcao_idx)
+            else:
+                if engine.state.mapa.no_atual:
+                    engine.state.mapa.no_atual.feito = True
+                engine.state.state = STATE_MAP
+
 
     venceu = (engine.state.state == STATE_VICTORY)
     andar_alcancado = engine.state.mapa.no_atual.andar if engine.state.mapa.no_atual else 0

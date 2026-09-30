@@ -37,7 +37,13 @@ class GameState:
         # Loja
         self.loja_cartas = []
         self.loja_pocoes = []
+        self.loja_reliquias = []
         self.custo_remocao_carta = 75
+
+        # Eventos
+        self.evento_atual = None
+        self.ultimo_resultado_evento = ""
+
 
         # Estatísticas de Run
         self.andares_completados = 0
@@ -103,7 +109,7 @@ class GameEngine:
         elif no.tipo == "loja":
             self.iniciar_loja()
         elif no.tipo == "evento":
-            self.state.state = STATE_EVENT
+            self.iniciar_evento()
         else:
             self.iniciar_combate(dificuldade="normal")
 
@@ -128,10 +134,12 @@ class GameEngine:
         random.shuffle(p.baralho)
 
         # Inicia turno do protagonista e define intenção do inimigo
+        p.ao_iniciar_combate(self.state.inimigo)
         p.inicio_turno()
         self.state.inimigo.definir_intencao(p)
 
         self.state.state = STATE_COMBAT
+
 
     def jogar_carta(self, carta_idx, alvo=None):
         """Joga a carta pelo índice na mão do protagonista."""
@@ -227,6 +235,9 @@ class GameEngine:
             self.state.state = STATE_GAME_OVER
             return
 
+        p = self.state.protagonista
+        p.ao_vencer_combate()
+
         self.state.combates_vencidos += 1
         self.state.andares_completados += 1
         no = self.state.mapa.no_atual
@@ -236,6 +247,10 @@ class GameEngine:
 
         # Boss final vencido -> Vitória do Ato!
         if no and no.tipo == "boss":
+            from relics import sortear_reliquia
+            reliquia_boss = sortear_reliquia(raridade="Boss", reliquias_atuais=p.reliquias)
+            if reliquia_boss:
+                p.adicionar_reliquia(reliquia_boss)
             self.state.state = STATE_VICTORY
             return
 
@@ -243,14 +258,16 @@ class GameEngine:
         ouro_ganho = random.randint(15, 25)
         if no and no.tipo == "elite":
             ouro_ganho += random.randint(25, 45)
-            self.state.protagonista.reliquias.append("Amuleto do Abismo")
+            from relics import sortear_reliquia
+            reliquia_elite = sortear_reliquia(reliquias_atuais=p.reliquias)
+            if reliquia_elite:
+                p.adicionar_reliquia(reliquia_elite)
 
         self.state.protagonista.ouro += ouro_ganho
         self.state.recompensas_ouro = ouro_ganho
         self.gerar_recompensas_cartas()
 
         # Devolve mão e descarte ao baralho
-        p = self.state.protagonista
         p.baralho.extend(p.mao)
         p.baralho.extend(p.descarte)
         p.mao.clear()
@@ -261,6 +278,7 @@ class GameEngine:
         p.fraco = 0
 
         self.state.state = STATE_REWARD
+
 
     # ==========================================================
     # RECOMPENSAS
@@ -297,7 +315,7 @@ class GameEngine:
     # ==========================================================
 
     def escolher_fogueira(self, acao="descansar", carta_idx=None):
-        """Descansar (+30% HP) ou Aprimorar (upgrade permanente)."""
+        """Descansar (+30% HP), Meditar (+30 Sanidade) ou Aprimorar (upgrade permanente)."""
         if self.state.state != STATE_CAMPFIRE:
             return False
 
@@ -305,6 +323,8 @@ class GameEngine:
         if acao == "descansar":
             cura = int(p.vida_maxima * 0.30)
             p.curar(cura)
+        elif acao == "meditar":
+            p.alterar_sanidade(30)
         elif acao == "aprimorar" and carta_idx is not None:
             if 0 <= carta_idx < len(p.baralho):
                 p.baralho[carta_idx].aprimorar()
@@ -320,6 +340,7 @@ class GameEngine:
 
     def iniciar_loja(self):
         from cartas_pool import carregar_todas_as_cartas
+        from relics import sortear_reliquia
         try:
             pool = carregar_todas_as_cartas()
         except Exception:
@@ -333,8 +354,13 @@ class GameEngine:
         ]
         self.state.loja_pocoes = [
             {"pocao": p.clone(), "preco": random.randint(40, 60)}
-            for p in obter_todas_as_pocoes()[:2]
+            for p in random.sample(obter_todas_as_pocoes(), min(2, len(obter_todas_as_pocoes())))
         ]
+        reliquia_loja = sortear_reliquia(reliquias_atuais=self.state.protagonista.reliquias)
+        self.state.loja_reliquias = [
+            {"reliquia": reliquia_loja, "preco": random.randint(140, 180)}
+        ] if reliquia_loja else []
+
         self.state.state = STATE_SHOP
 
     def comprar_carta_loja(self, item_idx):
@@ -346,6 +372,30 @@ class GameEngine:
             p.ouro -= item["preco"]
             p.adicionar_carta(item["carta"])
             self.state.loja_cartas.pop(item_idx)
+            return True
+        return False
+
+    def comprar_pocao_loja(self, item_idx):
+        if self.state.state != STATE_SHOP or item_idx >= len(self.state.loja_pocoes):
+            return False
+        item = self.state.loja_pocoes[item_idx]
+        p = self.state.protagonista
+        if p.ouro >= item["preco"]:
+            if p.adicionar_pocao(item["pocao"].clone()):
+                p.ouro -= item["preco"]
+                self.state.loja_pocoes.pop(item_idx)
+                return True
+        return False
+
+    def comprar_reliquia_loja(self, item_idx):
+        if self.state.state != STATE_SHOP or item_idx >= len(self.state.loja_reliquias):
+            return False
+        item = self.state.loja_reliquias[item_idx]
+        p = self.state.protagonista
+        if p.ouro >= item["preco"]:
+            p.ouro -= item["preco"]
+            p.adicionar_reliquia(item["reliquia"].clone())
+            self.state.loja_reliquias.pop(item_idx)
             return True
         return False
 
@@ -367,3 +417,36 @@ class GameEngine:
             self.state.state = STATE_MAP
             return True
         return False
+
+    # ==========================================================
+    # EVENTOS NARRATIVOS
+    # ==========================================================
+
+    def iniciar_evento(self):
+        from events import sortear_evento
+        self.state.evento_atual = sortear_evento()
+        self.state.ultimo_resultado_evento = ""
+        self.state.state = STATE_EVENT
+
+    def escolher_opcao_evento(self, opcao_idx):
+        if self.state.state != STATE_EVENT or not self.state.evento_atual:
+            return False
+
+        evento = self.state.evento_atual
+        if opcao_idx < 0 or opcao_idx >= len(evento.opcoes):
+            return False
+
+        opcao = evento.opcoes[opcao_idx]
+        p = self.state.protagonista
+        if not opcao.esta_disponivel(p):
+            return False
+
+        resultado = opcao.executar(p, self)
+        self.state.ultimo_resultado_evento = resultado
+
+        if self.state.mapa.no_atual:
+            self.state.mapa.no_atual.feito = True
+
+        self.state.state = STATE_MAP
+        return True
+

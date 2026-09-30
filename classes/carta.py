@@ -266,14 +266,12 @@ class Carta:
         # ==================================================
 
         elif efeito == "lifesteal":
-
-            dano = self.dano
-
-            alvo.receber_dano(dano)
-
-            cura = max(1, dano // 2)
-
+            dano_calculado = self.dano if self.dano > 0 else 6
+            cura = max(1, dano_calculado // 2)
             atacante.curar(cura)
+            if self.dano == 0:
+                alvo.receber_dano(dano_calculado)
+            print(f"🩸 Dreno de Vida: recuperou {cura} HP!")
 
         elif efeito == "cura_condicional":
 
