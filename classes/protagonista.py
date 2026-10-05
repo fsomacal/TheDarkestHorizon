@@ -29,7 +29,7 @@ def criar_baralho_inicial():
 
 
 class Protagonista(Personagem):
-    def __init__(self, nome):
+    def __init__(self, nome, baralho=None):
         super().__init__(nome=nome, vida_maxima=80, energia_maxima=3)
         self.sanidade_max = 100
         self.sanidade = 100
@@ -47,8 +47,11 @@ class Protagonista(Personagem):
         # Mecânica de Reroll (Mudar Mão)
         self.rerolls_disponiveis = 1
 
-        # Carrega o baralho inicial
-        self.baralho = criar_baralho_inicial()
+        # Carrega o baralho inicial ou o baralho fornecido
+        if baralho is not None:
+            self.baralho = [c.clone() for c in baralho]
+        else:
+            self.baralho = criar_baralho_inicial()
 
     def alterar_sanidade(self, valor):
         if valor == 0:
@@ -227,12 +230,27 @@ class Protagonista(Personagem):
             if hasattr(r, "ao_vencer_combate"):
                 r.ao_vencer_combate(self)
 
+    def finalizar_turno(self):
+        """Finaliza o turno do jogador, processando status e descartando com suporte a Retida e Etérea."""
+        self.processar_status_fim_turno()
+        cartas_retidas = []
+        for carta in list(self.mao):
+            if getattr(carta, "ethereal", False):
+                self.exilio.append(carta)
+                print(f"👻 {carta.nome} etérea foi exaurida no fim do turno.")
+            elif getattr(carta, "retida", False):
+                cartas_retidas.append(carta)
+                print(f"📌 {carta.nome} foi retida na mão.")
+            else:
+                self.descarte.append(carta)
+        self.mao = cartas_retidas
+
     def inicio_turno(self):
         super().inicio_turno()
         self.rerolls_disponiveis = 1
-        self.descarte.extend(self.mao)
-        self.mao.clear()
-        self.comprar_cartas(5)
+        # Compra cartas completando até 5 cartas na mão
+        cartas_a_comprar = max(1, 5 - len(self.mao))
+        self.comprar_cartas(cartas_a_comprar)
         for r in self.reliquias:
             if hasattr(r, "ao_iniciar_turno"):
                 r.ao_iniciar_turno(self)

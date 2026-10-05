@@ -60,8 +60,17 @@ class GameState:
 class GameEngine:
     """Controlador de regras e transições de estado desacoplado."""
 
-    def __init__(self, state=None, seed=None):
+    def __init__(self, state=None, seed=None, carregar_save=False, auto_save=False):
         self.state = state if state is not None else GameState(seed=seed)
+        self.auto_save = auto_save
+        if carregar_save and state is None:
+            try:
+                from save_system import carregar_baralho_salvo
+                deck_salvo = carregar_baralho_salvo()
+                if deck_salvo:
+                    self.state.protagonista.baralho = deck_salvo
+            except Exception:
+                pass
 
     # ==========================================================
     # BÊNÇÃO INICIAL (ANDAR 0)
@@ -193,12 +202,12 @@ class GameEngine:
             return False
 
         p = self.state.protagonista
-        # Processa status de fim de turno (como Queimadura)
-        p.processar_status_fim_turno()
-
-        # Descarta cartas restantes
-        p.descarte.extend(p.mao)
-        p.mao.clear()
+        if hasattr(p, "finalizar_turno"):
+            p.finalizar_turno()
+        else:
+            p.processar_status_fim_turno()
+            p.descarte.extend(p.mao)
+            p.mao.clear()
 
         # Executa turno do inimigo
         return self.executar_turno_inimigo()
@@ -267,9 +276,13 @@ class GameEngine:
         self.state.recompensas_ouro = ouro_ganho
         self.gerar_recompensas_cartas()
 
-        # Devolve mão e descarte ao baralho
-        p.baralho.extend(p.mao)
-        p.baralho.extend(p.descarte)
+        # Devolve mão, descarte e exílio ao baralho, purgando status temporários de combate (Queimadura)
+        p.baralho = [c for c in p.baralho if c.nome != "Queimadura"]
+        p.baralho.extend([c for c in p.mao if c.nome != "Queimadura"])
+        p.baralho.extend([c for c in p.descarte if c.nome != "Queimadura"])
+        if hasattr(p, "exilio"):
+            p.baralho.extend([c for c in p.exilio if c.nome != "Queimadura"])
+            p.exilio.clear()
         p.mao.clear()
         p.descarte.clear()
         p.bloqueio = 0
@@ -315,24 +328,48 @@ class GameEngine:
     # ==========================================================
 
     def escolher_fogueira(self, acao="descansar", carta_idx=None):
-        """Descansar (+30% HP), Meditar (+30 Sanidade) ou Aprimorar (upgrade permanente)."""
+        """
+        Fogueira Ancestral:
+        - Curar Vida ('descansar' ou 'curar'): recupera +30% da Vida Máxima.
+        - Upar Carta ('aprimorar' ou 'upar'): melhora permanentemente a carta selecionada (+3 Dano/+3 Bloqueio/Buff).
+        - Mantido 'meditar' para retrocompatibilidade de testes.
+        """
         if self.state.state != STATE_CAMPFIRE:
             return False
 
         p = self.state.protagonista
-        if acao == "descansar":
+        if acao in ["descansar", "curar", "curar_vida"]:
             cura = int(p.vida_maxima * 0.30)
             p.curar(cura)
-        elif acao == "meditar":
-            p.alterar_sanidade(30)
-        elif acao == "aprimorar" and carta_idx is not None:
+        elif acao in ["aprimorar", "upar", "upar_carta"] and carta_idx is not None:
             if 0 <= carta_idx < len(p.baralho):
                 p.baralho[carta_idx].aprimorar()
+        elif acao == "meditar":
+            p.alterar_sanidade(30)
 
         if self.state.mapa.no_atual:
             self.state.mapa.no_atual.feito = True
         self.state.state = STATE_MAP
         return True
+
+    def finalizar_run(self, salvar=True):
+        """Finaliza a run, consome metade do baralho e persiste no PC se salvar=True."""
+        if self.state.state in [STATE_VICTORY, STATE_GAME_OVER]:
+            if salvar:
+                try:
+                    from save_system import processar_e_salvar_fim_de_run
+                    vitoria = (self.state.state == STATE_VICTORY)
+                    andar = self.state.mapa.no_atual.andar if self.state.mapa.no_atual else 0
+                    return processar_e_salvar_fim_de_run(
+                        protagonista=self.state.protagonista,
+                        vitoria=vitoria,
+                        andar=andar,
+                        dano_causado=self.state.dano_total_causado,
+                        dano_recebido=self.state.dano_total_recebido
+                    )
+                except Exception as e:
+                    print(f"⚠️ Erro ao salvar fim de run: {e}")
+        return None
 
     # ==========================================================
     # LOJA

@@ -424,6 +424,34 @@ def carregar_todas_as_cartas():
             raridade="Incomum",
             tags=["BURST", "SCALING"]
         ),
+        Carta(
+            "Guarda Vigilante",
+            1,
+            bloqueio=8,
+            retida=True,
+            descricao="Ganha 8 de Bloqueio. Retida (permanece na mão até ser jogada).",
+            raridade="Incomum",
+            tags=["BLOCK"]
+        ),
+        Carta(
+            "Espectro Fugaz",
+            0,
+            dano=12,
+            ethereal=True,
+            descricao="Causa 12 de dano rápido. Etérea (exaure no fim do turno se não for jogada).",
+            raridade="Incomum",
+            tags=["BURST", "EXHAUST"]
+        ),
+        Carta(
+            "Meditação Serena",
+            1,
+            bloqueio=6,
+            sanidade_mod=15,
+            retida=True,
+            descricao="Ganha 6 de Bloqueio e recupera 15 de Sanidade. Retida.",
+            raridade="Incomum",
+            tags=["BLOCK"]
+        ),
     ]
 
     pool.extend(incomuns)

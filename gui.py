@@ -1,6 +1,8 @@
 import sys
-import pygame
+import os
+import math
 import random
+import pygame
 
 from classes.protagonista import Protagonista
 from classes.inimigo import gerar_inimigo
@@ -9,6 +11,12 @@ from map_system import MapSystem
 from blessings import OPCOES_BENCAOS, aplicar_bencao
 from potions import criar_pocao_sangue, criar_pocao_escudo, criar_pocao_dano
 from sprite_manager import criar_sprite_heroi, criar_sprite_inimigo
+from ai_combat_brain import AICombatBrain
+from ai_macro_brain import AIMacroBrain
+from synergy_engine import avaliar_carta_para_deck
+import audio_manager
+from vfx_manager import VFXManager
+import run_history
 
 try:
 
@@ -233,6 +241,196 @@ def draw_energy_orb(surface, cx, cy, radius=9, filled=True):
 
 
 # ==============================================================
+# CENÁRIOS, EFEITOS E TEXTO FLUTUANTE
+# ==============================================================
+
+_SCENE_CACHE = {}
+
+def get_scene_background(name, width=WIDTH, height=HEIGHT, darken=165):
+    """Carrega e aplica overlay escuro nos cenários em assets/Scenes/<name>.jpg para ambientação."""
+    chave = (name, width, height, darken)
+    if chave in _SCENE_CACHE:
+        return _SCENE_CACHE[chave]
+
+    caminho = os.path.join("assets", "Scenes", f"{name}.jpg")
+    if not os.path.exists(caminho):
+        return None
+
+    try:
+        surf = pygame.image.load(caminho)
+        if pygame.display.get_surface():
+            surf = surf.convert()
+        scaled = pygame.transform.scale(surf, (width, height))
+        overlay = pygame.Surface((width, height), pygame.SRCALPHA)
+        overlay.fill((12, 14, 20, darken))
+        scaled.blit(overlay, (0, 0))
+        _SCENE_CACHE[chave] = scaled
+        return scaled
+    except Exception:
+        return None
+
+
+class FloatingText:
+    """Texto animado que flutua e esmaece suavemente sobre os personagens."""
+    def __init__(self, text, color, x, y, duration=48, size="medium"):
+        self.text = text
+        self.color = color
+        self.x = float(x)
+        self.y = float(y)
+        self.duration = duration
+        self.max_duration = duration
+        self.size = size
+
+    def update(self):
+        self.y -= 0.85
+        self.duration -= 1
+        return self.duration > 0
+
+    def draw(self, surface):
+        alpha_ratio = max(0.0, self.duration / self.max_duration)
+        font = font_large if self.size == "large" else font_medium
+        txt_surf = font.render(str(self.text), True, self.color)
+        if alpha_ratio < 0.6:
+            txt_surf.set_alpha(int(255 * (alpha_ratio / 0.6)))
+        rect = txt_surf.get_rect(center=(int(self.x), int(self.y)))
+        # Sombra sutil escura para legibilidade perfeita
+        shadow = font.render(str(self.text), True, (0, 0, 0))
+        shadow.set_alpha(int(txt_surf.get_alpha() * 0.75))
+        surface.blit(shadow, (rect.x + 2, rect.y + 2))
+        surface.blit(txt_surf, rect)
+
+
+def render_insanity_vignette(surface, sanity):
+    """Renderiza pulso eldritch nas bordas da tela baseado na gravidade da loucura."""
+    if sanity > 90:
+        return
+    ticks = pygame.time.get_ticks()
+    pulse = (math.sin(ticks * 0.004) + 1.0) * 0.5
+    if sanity <= 50:
+        # Insanidade Grave: Vinheta carmesim sinistra pulsante
+        color = (145, 20, 45)
+        base_alpha = 65 + int(pulse * 40)
+        border_w = 35
+    else:
+        # Perturbado: Bruma roxa etérea nas bordas
+        color = (75, 25, 95)
+        base_alpha = 30 + int(pulse * 25)
+        border_w = 20
+
+    vig_surf = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    pygame.draw.rect(vig_surf, (*color, base_alpha), (0, 0, WIDTH, HEIGHT), border_w)
+    surface.blit(vig_surf, (0, 0))
+
+
+def render_cards_modal(game, titulo, cartas, mouse_pos, clickable=False, clicked=False):
+    """Renderiza um modal elegante com todas as cartas da pilha, com abas de filtro e ordenação."""
+    overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
+    overlay.fill((10, 12, 18, 230))
+    screen.blit(overlay, (0, 0))
+
+    game.render_text(screen, titulo, font_title, GOLD, WIDTH // 2, 38, center=True)
+    sub = "Clique em uma carta não aprimorada para forjá-la!" if clickable else "Pressione ESC ou clique em Fechar para voltar"
+    game.render_text(
+        screen,
+        f"Total de cartas: {len(cartas)} | {sub}",
+        font_tiny,
+        GRAY,
+        WIDTH // 2,
+        74,
+        center=True
+    )
+
+    # Abas de Filtro: TODAS, ATAQUES, DEFESAS, PODER/RITUAL
+    filtros = ["TODAS", "ATAQUES", "DEFESAS", "PODER/RITUAL"]
+    f_start_x = WIDTH // 2 - 280
+    for f_idx, f_nome in enumerate(filtros):
+        fr = pygame.Rect(f_start_x + f_idx * 110, 88, 100, 26)
+        ativo = getattr(game, "modal_filter", "TODAS") == f_nome
+        f_hover = fr.collidepoint(mouse_pos)
+        draw_round_rect(screen, (40, 36, 52) if ativo else ((30, 32, 44) if f_hover else (22, 24, 32)), fr, 6, GOLD if ativo else (70, 75, 95), 1)
+        game.render_text(screen, f_nome, font_tiny, GOLD if ativo else WHITE, fr.centerx, fr.centery, center=True)
+        if clicked and f_hover:
+            game.modal_filter = f_nome
+            audio_manager.tocar_som("click")
+
+    # Botão de Ordenação
+    sort_rect = pygame.Rect(WIDTH // 2 + 180, 88, 140, 26)
+    s_hover = sort_rect.collidepoint(mouse_pos)
+    cur_sort = getattr(game, "modal_sort", "CUSTO")
+    draw_round_rect(screen, (34, 40, 56) if s_hover else (24, 28, 40), sort_rect, 6, CYAN if s_hover else (60, 75, 100), 1)
+    game.render_text(screen, f"ORDEM: {cur_sort}", font_tiny, CYAN if s_hover else WHITE, sort_rect.centerx, sort_rect.centery, center=True)
+    if clicked and s_hover:
+        sort_opts = ["CUSTO", "RARIDADE", "NOME"]
+        next_idx = (sort_opts.index(cur_sort) + 1) % len(sort_opts)
+        game.modal_sort = sort_opts[next_idx]
+        audio_manager.tocar_som("click")
+
+    # Filtra as cartas exibidas
+    filtro_atual = getattr(game, "modal_filter", "TODAS")
+    cartas_filtradas = []
+    for c in cartas:
+        if filtro_atual == "TODAS":
+            cartas_filtradas.append(c)
+        elif filtro_atual == "ATAQUES" and getattr(c, "dano", 0) > 0:
+            cartas_filtradas.append(c)
+        elif filtro_atual == "DEFESAS" and getattr(c, "bloqueio", 0) > 0:
+            cartas_filtradas.append(c)
+        elif filtro_atual == "PODER/RITUAL" and (getattr(c, "ritual", False) or (getattr(c, "dano", 0) == 0 and getattr(c, "bloqueio", 0) == 0)):
+            cartas_filtradas.append(c)
+
+    # Ordena as cartas
+    sort_atual = getattr(game, "modal_sort", "CUSTO")
+    if sort_atual == "CUSTO":
+        cartas_filtradas.sort(key=lambda c: getattr(c, "custo_energia", 0))
+    elif sort_atual == "RARIDADE":
+        raridade_peso = {"Comum": 1, "Incomum": 2, "Rara": 3}
+        cartas_filtradas.sort(key=lambda c: raridade_peso.get(getattr(c, "raridade", "Comum"), 0), reverse=True)
+    elif sort_atual == "NOME":
+        cartas_filtradas.sort(key=lambda c: getattr(c, "nome", ""))
+
+    card_w, card_h = 135, 185
+    cols = 7
+    spacing_x = 150
+    spacing_y = 195
+    start_gx = max(20, (WIDTH - min(len(cartas_filtradas), cols) * spacing_x) // 2)
+    start_gy = 124
+
+    hovered_c = None
+    clicked_card = None
+
+    for idx, c in enumerate(cartas_filtradas):
+        row = idx // cols
+        col = idx % cols
+        cx = start_gx + col * spacing_x
+        cy = start_gy + row * spacing_y
+        if cy + card_h > HEIGHT - 70:
+            break
+
+        c_rect = pygame.Rect(cx, cy, card_w, card_h)
+        c_hover = c_rect.collidepoint(mouse_pos)
+        is_upgraded = getattr(c, "aprimorada", False)
+
+        if c_hover:
+            hovered_c = c
+            if clickable and not is_upgraded:
+                clicked_card = c
+
+        game.draw_card(c, cx, cy, width=card_w, height=card_h, hover=c_hover, disabled=(clickable and is_upgraded))
+        if is_upgraded:
+            badge_r = pygame.Rect(cx + card_w - 26, cy + 4, 22, 18)
+            draw_round_rect(screen, (40, 32, 15), badge_r, 4, GOLD, 1)
+            game.render_text(screen, "+", font_tiny, GOLD, badge_r.centerx, badge_r.centery, center=True)
+
+    close_rect = pygame.Rect(WIDTH // 2 - 90, HEIGHT - 58, 180, 42)
+    btn_close = draw_button("FECHAR (ESC)", close_rect.x, close_rect.y, close_rect.w, close_rect.h, hover=close_rect.collidepoint(mouse_pos))
+
+    if hovered_c:
+        game.draw_card_tooltip(hovered_c, mouse_pos[0], mouse_pos[1])
+
+    return btn_close, clicked_card
+
+
+# ==============================================================
 # GAME STATE
 # ==============================================================
 
@@ -241,6 +439,31 @@ class GameState:
         self.state = STATE_START
         self.protagonista = Protagonista("Herói")
         self.inimigo = None
+
+        # Cenários e efeitos
+        self.floating_texts = []
+        self.active_modal = None  # None, "baralho", "descarte", "aprimorar"
+
+        # Inicializa Áudio Procedural
+        audio_manager.inicializar_audio()
+
+        # VFX e Partículas
+        self.vfx = VFXManager()
+
+        # Filtro e ordenação de modal
+        self.modal_filter = "TODAS"
+        self.modal_sort = "CUSTO"
+
+        # Métricas da run
+        self.dano_total_causado = 0
+        self.dano_total_recebido = 0
+
+        # Modo IA Bot Integrado
+        self.ai_mode = False
+        self.ai_action_timer = 0
+        self.ai_speed_delay = 24  # ~0.4s por ação
+        self.ai_combat_brain = AICombatBrain()
+        self.ai_macro_brain = AIMacroBrain()
 
         # Poções iniciais
         self.protagonista.pocoes[0] = criar_pocao_sangue()
@@ -286,6 +509,50 @@ class GameState:
         self.hud_hover_tooltip = None
         self.status_hover_tooltip = None
 
+        # Carrega o baralho persistido no PC se houver save existente
+        try:
+            from save_system import carregar_baralho_salvo, tem_save
+            if tem_save():
+                deck_salvo = carregar_baralho_salvo()
+                if deck_salvo:
+                    self.protagonista.baralho = deck_salvo
+        except Exception as e:
+            print(f"⚠️ Erro ao carregar save inicial: {e}")
+
+        self.resultado_save = None
+        self.run_registrada = False
+
+    def reiniciar_run(self):
+        """Reinicia a jornada mantendo o baralho persistido no PC."""
+        self.protagonista = Protagonista("Herói")
+        try:
+            from save_system import carregar_baralho_salvo
+            deck_salvo = carregar_baralho_salvo()
+            if deck_salvo:
+                self.protagonista.baralho = deck_salvo
+        except Exception:
+            pass
+
+        self.inimigo = None
+        self.map_system = MapSystem()
+        self.current_node_index = 0
+        self.state = STATE_BLESSING
+        self.run_registrada = False
+        self.resultado_save = None
+        self.dano_total_causado = 0
+        self.dano_total_recebido = 0
+        if hasattr(self, "floating_texts"):
+            self.floating_texts.clear()
+        self.active_modal = None
+        self.recompensas = []
+        self.reward_generated = False
+        self.battle_log = []
+        self.protagonista.pocoes[0] = criar_pocao_sangue()
+        self.protagonista.pocoes[1] = criar_pocao_escudo()
+        if hasattr(self, "heroi_sprite") and self.heroi_sprite:
+            self.heroi_sprite.play("idle", loop=True)
+        self.mostrar_mensagem("✦ Nova descida iniciada com seu baralho persistente!", 80)
+
     def log_combat(self, text, color=WHITE):
         """Adiciona uma entrada colorida ao histórico das últimas ações de combate."""
         if not hasattr(self, "battle_log"):
@@ -293,6 +560,45 @@ class GameState:
         self.battle_log.append({"text": str(text), "color": color})
         if len(self.battle_log) > 30:
             self.battle_log.pop(0)
+
+    def spawn_floating_text(self, text, color, x, y, size="medium"):
+        """Gera um popup de dano, cura ou bloqueio na posição desejada."""
+        if not hasattr(self, "floating_texts"):
+            self.floating_texts = []
+        self.floating_texts.append(FloatingText(text, color, x, y, size=size))
+
+    def update_and_render_floating_texts(self, surface):
+        """Atualiza e renderiza todos os textos flutuantes ativos."""
+        if not hasattr(self, "floating_texts"):
+            self.floating_texts = []
+        self.floating_texts = [ft for ft in self.floating_texts if ft.update()]
+        for ft in self.floating_texts:
+            ft.draw(surface)
+
+    def trigger_shake(self, intensity=0.45):
+        """Aciona tremor de tela responsivo para impactos dramáticos."""
+        if hasattr(self, "vfx") and self.vfx:
+            self.vfx.trigger_shake(intensity)
+
+    def spawn_particles_slash(self, x, y, color=RED):
+        if hasattr(self, "vfx") and self.vfx:
+            self.vfx.emit_slash(x, y, color=color)
+
+    def spawn_particles_block(self, x, y):
+        if hasattr(self, "vfx") and self.vfx:
+            self.vfx.emit_block(x, y)
+
+    def spawn_particles_heal(self, x, y):
+        if hasattr(self, "vfx") and self.vfx:
+            self.vfx.emit_heal(x, y)
+
+    def spawn_particles_madness(self, x, y):
+        if hasattr(self, "vfx") and self.vfx:
+            self.vfx.emit_madness(x, y)
+
+    def update_and_render_vfx(self, surface):
+        if hasattr(self, "vfx") and self.vfx:
+            self.vfx.update_and_draw(surface)
 
 
     def iniciar_loja(self):
@@ -576,8 +882,36 @@ class GameState:
         pygame.draw.circle(screen, (180, 140, 30), (736, 29), 8, 1)
         self.render_text(screen, f"{self.protagonista.ouro} OURO", font_medium, GOLD, 750, 18)
 
+        # Botão Deck Viewer
+        deck_rect = pygame.Rect(WIDTH - 535, 17, 95, 26)
+        self.deck_button_rect = deck_rect
+        d_hover = deck_rect.collidepoint(m_pos)
+        draw_round_rect(screen, (36, 42, 58) if d_hover else (24, 28, 40), deck_rect, 6, CYAN if d_hover else (55, 65, 90), 1)
+        self.render_text(screen, "DECK (D)", font_tiny, CYAN if d_hover else WHITE, deck_rect.centerx, deck_rect.centery, center=True)
+
+        # Botão IA Bot (Auto-play)
+        ai_rect = pygame.Rect(WIDTH - 430, 17, 105, 26)
+        self.ai_button_rect = ai_rect
+        ai_hover = ai_rect.collidepoint(m_pos)
+        ai_color = GREEN if getattr(self, "ai_mode", False) else GRAY
+        ai_bg = (24, 42, 30) if getattr(self, "ai_mode", False) else (24, 26, 36)
+        draw_round_rect(screen, (32, 55, 40) if (getattr(self, "ai_mode", False) and ai_hover) else ai_bg, ai_rect, 6, ai_color, 1)
+        ai_label = "IA: ATIVA (A)" if getattr(self, "ai_mode", False) else "IA: OFF (A)"
+        self.render_text(screen, ai_label, font_tiny, ai_color, ai_rect.centerx, ai_rect.centery, center=True)
+
+        # Botão de Áudio (SFX)
+        snd_muted = audio_manager.esta_mutado()
+        snd_rect = pygame.Rect(WIDTH - 315, 17, 105, 26)
+        self.audio_button_rect = snd_rect
+        snd_hover = snd_rect.collidepoint(m_pos)
+        snd_color = GRAY if snd_muted else GOLD
+        snd_bg = (35, 26, 26) if snd_muted else (36, 32, 22)
+        draw_round_rect(screen, (48, 40, 28) if snd_hover else snd_bg, snd_rect, 6, snd_color, 1)
+        snd_label = "🔇 MUDO (M)" if snd_muted else "🔊 SOM (M)"
+        self.render_text(screen, snd_label, font_tiny, snd_color, snd_rect.centerx, snd_rect.centery, center=True)
+
         # Botão de Tela Cheia
-        fs_rect = pygame.Rect(WIDTH - 195, 17, 165, 26)
+        fs_rect = pygame.Rect(WIDTH - 200, 17, 170, 26)
         self.fs_button_rect = fs_rect
         fs_hover = fs_rect.collidepoint(m_pos)
         draw_round_rect(screen, (36, 40, 56) if fs_hover else (24, 26, 36), fs_rect, 6, GOLD if fs_hover else (65, 70, 90), 1)
@@ -711,7 +1045,7 @@ class GameState:
             cur_y += 39
             rec_rect = pygame.Rect(tx + 10, cur_y, tw - 20, 24)
             draw_round_rect(screen, (22, 25, 38), rec_rect, 4, (45, 55, 75), 1)
-            self.render_text(screen, "[DICA] Medite nas Fogueiras (+40 SAN) ou use Elixires e cartas de Luz.", font_tiny, (135, 205, 250), rec_rect.centerx, rec_rect.centery, center=True)
+            self.render_text(screen, "[DICA] Use Elixires da Clareza e cartas de Luz para recuperar Sanidade.", font_tiny, (135, 205, 250), rec_rect.centerx, rec_rect.centery, center=True)
 
         elif tip_type == "HP":
             hp = tip["hp"]
@@ -751,7 +1085,7 @@ class GameState:
 
             rec_rect = pygame.Rect(tx + 10, cur_y, tw - 20, 24)
             draw_round_rect(screen, (22, 25, 38), rec_rect, 4, (45, 55, 75), 1)
-            self.render_text(screen, "[DICA] Descanse em Fogueiras (+30% HP), Poções ou cartas de Dreno.", font_tiny, (135, 205, 250), rec_rect.centerx, rec_rect.centery, center=True)
+            self.render_text(screen, "[DICA] Curar Vida na Fogueira (+30% HP), Poções ou cartas de Dreno.", font_tiny, (135, 205, 250), rec_rect.centerx, rec_rect.centery, center=True)
 
         elif tip_type == "POTION":
             pocao = tip.get("pocao")
@@ -1337,22 +1671,18 @@ class GameState:
         self.protagonista.fraco = 0
         self.protagonista.bloqueio = 0
 
-        # Devolve a mão ao descarte
-        if hasattr(self.protagonista, "descarte"):
-            self.protagonista.descarte.extend(
-                getattr(self.protagonista, "mao", [])
-            )
-
-        if hasattr(self.protagonista, "mao"):
-            self.protagonista.mao.clear()
-
-        if hasattr(self.protagonista, "baralho") and hasattr(
-            self.protagonista, "descarte"
-        ):
-            self.protagonista.baralho.extend(
-                self.protagonista.descarte
-            )
-            self.protagonista.descarte.clear()
+        # Devolve mão, descarte e exílio ao baralho, purgando status temporários (Queimadura)
+        if hasattr(self.protagonista, "baralho"):
+            self.protagonista.baralho = [c for c in self.protagonista.baralho if c.nome != "Queimadura"]
+            if hasattr(self.protagonista, "mao"):
+                self.protagonista.baralho.extend([c for c in self.protagonista.mao if c.nome != "Queimadura"])
+                self.protagonista.mao.clear()
+            if hasattr(self.protagonista, "descarte"):
+                self.protagonista.baralho.extend([c for c in self.protagonista.descarte if c.nome != "Queimadura"])
+                self.protagonista.descarte.clear()
+            if hasattr(self.protagonista, "exilio"):
+                self.protagonista.baralho.extend([c for c in self.protagonista.exilio if c.nome != "Queimadura"])
+                self.protagonista.exilio.clear()
 
 
 # ==============================================================
@@ -1386,8 +1716,12 @@ def render_battle_log(game, x, y, w=350, h=160):
 
 def render_start(game):
 
-    # Fundo com vinheta simples
-    screen.fill(BG)
+    # Fundo atmosférico da Catedral com vinheta escura
+    bg_scene = get_scene_background("Cathedral", darken=140)
+    if bg_scene:
+        screen.blit(bg_scene, (0, 0))
+    else:
+        screen.fill(BG)
 
     for i in range(8):
         alpha_rect = pygame.Rect(
@@ -1432,6 +1766,34 @@ def render_start(game):
         325,
         center=True
     )
+
+    # Registro de carreira persistente
+    try:
+        hist = run_history.carregar_historico()
+        st = hist.get("stats", {})
+        runs_tot = st.get("runs_totais", 0)
+        vits = st.get("vitorias", 0)
+        recorde = st.get("andar_maximo", 0)
+        relics_cnt = len(st.get("reliquias_descobertas", []))
+        if runs_tot > 0:
+            stats_tag = f"HISTÓRICO: {runs_tot} RUNS • {vits} VITÓRIAS • RECORDE: ANDAR {recorde}/15 • {relics_cnt} RELÍQUIAS"
+            sw = font_tiny.size(stats_tag)[0] + 24
+            s_rect = pygame.Rect(WIDTH // 2 - sw // 2, 365, sw, 26)
+            draw_round_rect(screen, (22, 24, 34), s_rect, 6, (80, 85, 110), 1)
+            game.render_text(screen, stats_tag, font_tiny, GOLD, WIDTH // 2, 378, center=True)
+    except Exception:
+        pass
+
+    try:
+        from save_system import tem_save
+        if tem_save():
+            save_tag = f"💾 BARALHO PERSISTENTE SALVO NO PC: {len(game.protagonista.baralho)} CARTAS"
+            sw2 = font_tiny.size(save_tag)[0] + 24
+            s_rect2 = pygame.Rect(WIDTH // 2 - sw2 // 2, 400, sw2, 26)
+            draw_round_rect(screen, (20, 28, 38), s_rect2, 6, (60, 120, 180), 1)
+            game.render_text(screen, save_tag, font_tiny, CYAN, WIDTH // 2, 413, center=True)
+    except Exception:
+        pass
 
     # Herói animado no menu principal
     if hasattr(game, "heroi_sprite") and game.heroi_sprite:
@@ -1524,6 +1886,14 @@ def render_blessings(game):
 
 def render_combat_player(game):
 
+    # Cenário de fundo temático
+    bg_nome = "Cathedral" if (game.inimigo and ("Elite" in game.inimigo.nome or "CHEFE" in game.inimigo.nome)) else "Runnes"
+    bg_scene = get_scene_background(bg_nome, darken=170)
+    if bg_scene:
+        screen.blit(bg_scene, (0, 0))
+    else:
+        screen.fill(BG)
+
     game.render_hud()
 
     # Battlefield Arena
@@ -1595,16 +1965,21 @@ def render_combat_player(game):
     # Deck and Discard counters at bottom
     deck = getattr(game.protagonista, "baralho", [])
     descarte = getattr(game.protagonista, "descarte", [])
+    m_pos = pygame.mouse.get_pos()
 
-    # Draw Pile Pill (Inferior Esquerdo)
+    # Draw Pile Pill (Inferior Esquerdo - Clicável)
     draw_pile_rect = pygame.Rect(30, HEIGHT - 68, 145, 44)
-    draw_round_rect(screen, (24, 26, 36), draw_pile_rect, 8, (55, 60, 78), 1)
-    game.render_text(screen, f"BARALHO: {len(deck)}", font_small, CYAN, draw_pile_rect.centerx, draw_pile_rect.centery, center=True)
+    dp_hover = draw_pile_rect.collidepoint(m_pos)
+    draw_round_rect(screen, (32, 38, 54) if dp_hover else (24, 26, 36), draw_pile_rect, 8, CYAN if dp_hover else (55, 60, 78), 2 if dp_hover else 1)
+    game.render_text(screen, f"BARALHO: {len(deck)}", font_small, CYAN if dp_hover else (160, 210, 240), draw_pile_rect.centerx, draw_pile_rect.centery, center=True)
+    game.draw_pile_rect = draw_pile_rect
 
-    # Discard Pile Pill
+    # Discard Pile Pill (Inferior Esquerdo - Clicável)
     discard_rect = pygame.Rect(185, HEIGHT - 68, 145, 44)
-    draw_round_rect(screen, (24, 26, 36), discard_rect, 8, (55, 60, 78), 1)
-    game.render_text(screen, f"DESCARTE: {len(descarte)}", font_small, GRAY, discard_rect.centerx, discard_rect.centery, center=True)
+    disc_hover = discard_rect.collidepoint(m_pos)
+    draw_round_rect(screen, (32, 36, 48) if disc_hover else (24, 26, 36), discard_rect, 8, WHITE if disc_hover else (55, 60, 78), 2 if disc_hover else 1)
+    game.render_text(screen, f"DESCARTE: {len(descarte)}", font_small, WHITE if disc_hover else GRAY, discard_rect.centerx, discard_rect.centery, center=True)
+    game.discard_rect = discard_rect
 
     # Reroll (Mudar Mão) Button
     rerolls = getattr(game.protagonista, "rerolls_disponiveis", 0)
@@ -1695,6 +2070,14 @@ def render_combat_player(game):
 
 def render_enemy_turn(game):
 
+    # Cenário de fundo temático
+    bg_nome = "Cathedral" if (game.inimigo and ("Elite" in game.inimigo.nome or "CHEFE" in game.inimigo.nome)) else "Runnes"
+    bg_scene = get_scene_background(bg_nome, darken=170)
+    if bg_scene:
+        screen.blit(bg_scene, (0, 0))
+    else:
+        screen.fill(BG)
+
     game.render_hud()
 
     # Battlefield Arena
@@ -1782,13 +2165,314 @@ def render_enemy_turn(game):
         game.status_hover_tooltip = None
 
 
+class GUIStateAdapter:
+    """Adaptador leve para permitir que o AICombatBrain utilize o GameState da GUI."""
+    def __init__(self, game):
+        self.state = game
+
+
+def executar_passo_ia(game):
+    """Executa uma ação autônoma inteligente da IA para o estado atual da interface gráfica."""
+    st = game.state
+
+    if st == STATE_START:
+        game.state = STATE_BLESSING
+
+    elif st == STATE_BLESSING:
+        bencao_id = game.ai_macro_brain.escolher_bencao(game.protagonista)
+        sucesso = aplicar_bencao(bencao_id, game.protagonista)
+        if game.map_system.no_atual:
+            game.map_system.no_atual.feito = True
+        game.mostrar_mensagem(f"✦ IA escolheu: {game.protagonista.bencao_inicial}!", 75)
+        game.state = STATE_MAP
+
+    elif st == STATE_MAP:
+        proximo_id = game.ai_macro_brain.escolher_proximo_no(game.map_system, game.protagonista)
+        if not proximo_id:
+            validos = game.map_system.obter_proximos_nos_validos()
+            if validos:
+                proximo_id = validos[0].node_id
+
+        if proximo_id:
+            sucesso = game.map_system.avancar_para(proximo_id)
+            if sucesso:
+                no = game.map_system.no_atual
+                if no.tipo in ["combate", "elite", "boss"]:
+                    game.inimigo = gerar_inimigo(no.dificuldade)
+                    game.inimigo_sprite = criar_sprite_inimigo(game.inimigo.nome)
+                    if hasattr(game, "heroi_sprite") and game.heroi_sprite:
+                        game.heroi_sprite.play("idle", loop=True)
+                    game.battle_log = [
+                        {"text": f"[*] Batalha iniciada contra {game.inimigo.nome}!", "color": GOLD}
+                    ]
+                    game.protagonista.recuperar_energia()
+                    game.protagonista.bloqueio = 0
+                    if hasattr(game.protagonista, "descarte"):
+                        game.protagonista.descarte.extend(game.protagonista.mao)
+                    game.protagonista.mao.clear()
+                    if not game.protagonista.baralho:
+                        game.protagonista.baralho = game.protagonista.descarte.copy()
+                        game.protagonista.descarte.clear()
+                    random.shuffle(game.protagonista.baralho)
+                    game.protagonista.ao_iniciar_combate(game.inimigo)
+                    game.protagonista.inicio_turno()
+                    game.inimigo.definir_intencao(game.protagonista)
+                    game.state = STATE_COMBAT_PLAYER
+                elif no.tipo == "fogueira":
+                    game.state = STATE_CAMPFIRE
+                elif no.tipo == "evento":
+                    game.iniciar_evento()
+                    game.state = STATE_EVENT
+                elif no.tipo == "loja":
+                    game.iniciar_loja()
+                    game.state = STATE_SHOP
+
+    elif st == STATE_CAMPFIRE:
+        acao, carta_idx = game.ai_macro_brain.escolher_fogueira(game.protagonista)
+        if acao in ["descansar", "curar"]:
+            cura = int(game.protagonista.vida_maxima * 0.3)
+            game.protagonista.curar(cura)
+            game.spawn_floating_text(f"+{cura} HP", GREEN, WIDTH // 2, HEIGHT // 2)
+            game.mostrar_mensagem(f"✦ IA curou vida na fogueira (+{cura} HP)!", 70)
+        elif acao in ["aprimorar", "upar"]:
+            if carta_idx is not None and carta_idx < len(game.protagonista.baralho):
+                carta = game.protagonista.baralho[carta_idx]
+                carta.aprimorar()
+                game.spawn_floating_text(f"+ {carta.nome}+!", GOLD, WIDTH // 2, HEIGHT // 2)
+                game.mostrar_mensagem(f"✦ IA upou {carta.nome}+!", 70)
+            else:
+                cura = int(game.protagonista.vida_maxima * 0.3)
+                game.protagonista.curar(cura)
+                game.spawn_floating_text(f"+{cura} HP", GREEN, WIDTH // 2, HEIGHT // 2)
+        if game.map_system.no_atual:
+            game.map_system.no_atual.feito = True
+        game.state = STATE_MAP
+
+    elif st == STATE_COMBAT_PLAYER:
+        adapter = GUIStateAdapter(game)
+        acao, param = game.ai_combat_brain.decidir_acao(adapter)
+
+        if acao == "pocao":
+            slot = param
+            if slot is not None and slot < len(game.protagonista.pocoes):
+                pocao = game.protagonista.pocoes[slot]
+                if pocao:
+                    nome_poc = pocao.nome
+                    tipo_poc = getattr(pocao, "efeito_tipo", "")
+                    val_poc = getattr(pocao, "valor", 12)
+                    sucesso = game.protagonista.usar_pocao(slot, game.inimigo)
+                    if sucesso:
+                        audio_manager.tocar_som("potion")
+                        game.mostrar_mensagem(f"✦ IA usou {nome_poc}!", 60)
+                        game.log_combat(f"[IA] {nome_poc} usada!", GREEN)
+                        if tipo_poc == "dano":
+                            if game.inimigo_sprite:
+                                game.inimigo_sprite.trigger_hurt()
+                            game.dano_total_causado += val_poc
+                            game.spawn_floating_text(f"-{val_poc}", RED, 940, 270)
+                            game.spawn_particles_slash(940, 270, (255, 100, 100))
+                            game.trigger_shake(0.35)
+                        elif tipo_poc == "bloqueio":
+                            if game.heroi_sprite:
+                                game.heroi_sprite.trigger_defend()
+                            game.spawn_floating_text(f"+{val_poc} BLQ", CYAN, 260, 270)
+                            game.spawn_particles_block(260, 270)
+                        elif tipo_poc == "cura":
+                            game.spawn_floating_text(f"+{val_poc} HP", GREEN, 260, 270)
+                            game.spawn_particles_heal(260, 270)
+                            audio_manager.tocar_som("heal")
+                        elif tipo_poc == "sanidade":
+                            game.spawn_floating_text(f"+{val_poc} SAN", PURPLE, 260, 270)
+                            game.spawn_particles_heal(260, 270)
+                            audio_manager.tocar_som("heal")
+                        if not game.inimigo.esta_vivo():
+                            if game.inimigo_sprite:
+                                game.inimigo_sprite.trigger_dead()
+                            audio_manager.tocar_som("victory")
+                            game.log_combat(f"[*] {game.inimigo.nome} derrotado!", GOLD)
+                            game.gerar_recompensas()
+                            game.state = STATE_REWARD
+
+        elif acao == "reroll":
+            sucesso = game.protagonista.usar_reroll()
+            if sucesso:
+                audio_manager.tocar_som("click")
+                game.log_combat("[IA] Reroll utilizado!", GOLD)
+                game.mostrar_mensagem("✦ IA renovou a mão (Reroll)!", 60)
+            else:
+                game.protagonista.finalizar_turno()
+                audio_manager.tocar_som("click")
+                game.log_combat("Turno encerrado pela IA", GRAY)
+                game.enemy_turn_timer = 45
+                game.state = STATE_COMBAT_ENEMY
+
+        elif acao == "jogar_carta":
+            idx = param
+            if idx is not None and idx < len(game.protagonista.mao):
+                carta = game.protagonista.mao[idx]
+                ehp_antes = game.inimigo.vida
+                hblq_antes = getattr(game.protagonista, "bloqueio", 0)
+                hhp_antes = game.protagonista.vida
+                hsan_antes = getattr(game.protagonista, "sanidade", 100)
+                sucesso = game.protagonista.jogar_carta(carta, game.inimigo)
+                if sucesso is not False:
+                    game.last_played = carta
+                    dano_causado = ehp_antes - game.inimigo.vida
+                    if dano_causado > 0:
+                        game.dano_total_causado += dano_causado
+                        game.spawn_floating_text(f"-{dano_causado}", RED, 940, 270)
+                        if game.heroi_sprite:
+                            game.heroi_sprite.trigger_attack()
+                        if game.inimigo_sprite:
+                            game.inimigo_sprite.trigger_hurt()
+                        game.spawn_particles_slash(940, 270)
+                        if dano_causado >= 15:
+                            game.trigger_shake(0.55)
+                            audio_manager.tocar_som("heavy_hit")
+                        else:
+                            game.trigger_shake(0.3)
+                            audio_manager.tocar_som("sword")
+
+                    blq_ganho = getattr(game.protagonista, "bloqueio", 0) - hblq_antes
+                    if blq_ganho > 0:
+                        game.spawn_floating_text(f"+{blq_ganho} BLQ", CYAN, 260, 270)
+                        if game.heroi_sprite:
+                            game.heroi_sprite.trigger_defend()
+                        game.spawn_particles_block(260, 270)
+                        if dano_causado <= 0:
+                            audio_manager.tocar_som("shield")
+
+                    cura_ganha = game.protagonista.vida - hhp_antes
+                    if cura_ganha > 0:
+                        game.spawn_floating_text(f"+{cura_ganha} HP", GREEN, 260, 240)
+                        game.spawn_particles_heal(260, 240)
+                        audio_manager.tocar_som("heal")
+
+                    san_dif = getattr(game.protagonista, "sanidade", 100) - hsan_antes
+                    if san_dif < 0:
+                        game.spawn_floating_text(f"{san_dif} SAN", (220, 60, 60), 260, 240)
+                        game.spawn_particles_madness(260, 240)
+                        audio_manager.tocar_som("madness")
+                    elif san_dif > 0:
+                        game.spawn_floating_text(f"+{san_dif} SAN", PURPLE, 260, 240)
+
+                    if dano_causado <= 0 and blq_ganho <= 0 and cura_ganha <= 0 and san_dif >= 0:
+                        audio_manager.tocar_som("click")
+
+                    game.log_combat(f"[IA] {carta.nome} jogada", WHITE)
+                    if not game.inimigo.esta_vivo():
+                        if game.inimigo_sprite:
+                            game.inimigo_sprite.trigger_dead()
+                        audio_manager.tocar_som("victory")
+                        game.log_combat(f"[*] {game.inimigo.nome} derrotado!", GOLD)
+                        game.gerar_recompensas()
+                        game.state = STATE_REWARD
+                    elif not game.protagonista.esta_vivo():
+                        if game.heroi_sprite:
+                            game.heroi_sprite.trigger_dead()
+                        audio_manager.tocar_som("madness")
+                        game.log_combat("O Herói sucumbiu...", RED)
+                        game.state = STATE_GAME_OVER
+                else:
+                    game.protagonista.finalizar_turno()
+                    audio_manager.tocar_som("click")
+                    game.log_combat("Turno encerrado pela IA", GRAY)
+                    game.enemy_turn_timer = 45
+                    game.state = STATE_COMBAT_ENEMY
+            else:
+                game.protagonista.finalizar_turno()
+                audio_manager.tocar_som("click")
+                game.log_combat("Turno encerrado pela IA", GRAY)
+                game.enemy_turn_timer = 45
+                game.state = STATE_COMBAT_ENEMY
+
+        elif acao == "encerrar":
+            game.protagonista.finalizar_turno()
+            audio_manager.tocar_som("click")
+            game.log_combat("Turno encerrado pela IA", GRAY)
+            game.enemy_turn_timer = 45
+            game.state = STATE_COMBAT_ENEMY
+
+    elif st == STATE_REWARD:
+        escolha = game.ai_macro_brain.escolher_recompensa_carta(game.recompensas, game.protagonista.baralho)
+        if escolha >= 0 and escolha < len(game.recompensas):
+            c = game.recompensas[escolha]
+            game.protagonista.adicionar_carta(c)
+            game.mostrar_mensagem(f"✦ IA escolheu: {c.nome}!", 60)
+        else:
+            game.mostrar_mensagem("✦ IA pulou a recompensa de cartas.", 60)
+        if game.map_system.no_atual:
+            game.map_system.no_atual.feito = True
+            if game.map_system.no_atual.tipo == "boss":
+                game.finalizar_encontro()
+                game.state = STATE_VICTORY
+                return
+        game.finalizar_encontro()
+        game.state = STATE_MAP
+
+    elif st == STATE_SHOP:
+        p = game.protagonista
+        if getattr(game, "loja_reliquias", []) and p.ouro >= game.loja_reliquias[0]["preco"]:
+            r_item = game.loja_reliquias[0]
+            p.ouro -= r_item["preco"]
+            p.adicionar_reliquia(r_item["reliquia"].clone())
+            game.loja_reliquias.clear()
+            game.mostrar_mensagem(f"✦ IA comprou {r_item['reliquia'].nome}!", 60)
+        if None in p.pocoes and getattr(game, "loja_pocoes", []):
+            for p_item in list(game.loja_pocoes):
+                if p.ouro >= p_item["preco"]:
+                    p.ouro -= p_item["preco"]
+                    p.adicionar_pocao(p_item["pocao"].clone())
+                    game.loja_pocoes.remove(p_item)
+                    game.mostrar_mensagem(f"✦ IA comprou {p_item['pocao'].nome}!", 60)
+                    break
+        if p.ouro >= game.custo_remocao:
+            for idx, c in enumerate(p.baralho):
+                if c.nome in ["Golpe Básico", "Defesa Básica"]:
+                    p.ouro -= game.custo_remocao
+                    p.baralho.pop(idx)
+                    game.mostrar_mensagem(f"✦ IA purgou {c.nome}!", 60)
+                    break
+        for c_item in list(getattr(game, "loja_cartas", [])):
+            if p.ouro >= c_item["preco"]:
+                score = avaliar_carta_para_deck(c_item["carta"], p.baralho)
+                if score >= 30.0:
+                    p.ouro -= c_item["preco"]
+                    p.adicionar_carta(c_item["carta"].clone())
+                    game.loja_cartas.remove(c_item)
+                    game.mostrar_mensagem(f"✦ IA comprou {c_item['carta'].nome}!", 60)
+        if game.map_system.no_atual:
+            game.map_system.no_atual.feito = True
+        game.state = STATE_MAP
+
+    elif st == STATE_EVENT:
+        ev = getattr(game, "evento_atual", None)
+        if ev:
+            if not getattr(game, "ultimo_resultado_evento", ""):
+                op_idx = game.ai_macro_brain.escolher_opcao_evento(ev, game.protagonista)
+                if op_idx < len(ev.opcoes):
+                    game.ultimo_resultado_evento = ev.opcoes[op_idx].executar(game.protagonista, game)
+            else:
+                if game.map_system.no_atual:
+                    game.map_system.no_atual.feito = True
+                game.state = STATE_MAP
+        else:
+            if game.map_system.no_atual:
+                game.map_system.no_atual.feito = True
+            game.state = STATE_MAP
+
+
 # ==============================================================
 # MAIN LOOP
 # ==============================================================
 
-def run_game(ai_player=None):
+def run_game(ai_player=False, ai_speed=0.35):
 
     game = GameState()
+    if ai_player:
+        game.ai_mode = True
+        game.ai_speed_delay = ai_speed
+
     running = True
 
     while running:
@@ -1804,12 +2488,57 @@ def run_game(ai_player=None):
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_F11:
                     pygame.display.toggle_fullscreen()
+                elif event.key == pygame.K_m:
+                    mutado = audio_manager.alternar_mudo()
+                    game.mostrar_mensagem(f"✦ ÁUDIO: {'MUTADO' if mutado else 'LIGADO'}", 50)
+                elif event.key == pygame.K_a or event.key == pygame.K_TAB:
+                    game.ai_mode = not game.ai_mode
+                    status_ia = "ATIVADA" if game.ai_mode else "DESATIVADA"
+                    game.mostrar_mensagem(f"✦ IA {status_ia}!", 60)
+                elif event.key == pygame.K_d:
+                    if game.active_modal == "baralho":
+                        game.active_modal = None
+                    else:
+                        game.active_modal = "baralho"
+                elif event.key == pygame.K_ESCAPE:
+                    if game.active_modal is not None:
+                        game.active_modal = None
+                    elif getattr(game, "modo_remocao", False):
+                        game.modo_remocao = False
 
             elif event.type == pygame.MOUSEBUTTONDOWN:
                 if event.button == 1:
                     clicked = True
                     if hasattr(game, "fs_button_rect") and game.fs_button_rect.collidepoint(mouse_pos):
                         pygame.display.toggle_fullscreen()
+                    elif hasattr(game, "audio_button_rect") and game.audio_button_rect.collidepoint(mouse_pos):
+                        mutado = audio_manager.alternar_mudo()
+                        game.mostrar_mensagem(f"✦ ÁUDIO: {'MUTADO' if mutado else 'LIGADO'}", 50)
+                        clicked = False
+                    elif hasattr(game, "ai_button_rect") and game.ai_button_rect.collidepoint(mouse_pos):
+                        game.ai_mode = not game.ai_mode
+                        status_ia = "ATIVADA" if game.ai_mode else "DESATIVADA"
+                        game.mostrar_mensagem(f"✦ IA {status_ia}!", 60)
+                        clicked = False
+                    elif hasattr(game, "deck_button_rect") and game.deck_button_rect.collidepoint(mouse_pos):
+                        if game.active_modal == "baralho":
+                            game.active_modal = None
+                        else:
+                            game.active_modal = "baralho"
+                        clicked = False
+
+        # Se houver modal interativo aberto, isola os cliques para não afetar o jogo em segundo plano
+        modal_consumiu_clique = clicked if game.active_modal is not None else False
+        if game.active_modal is not None:
+            clicked = False
+
+        # Execução autônoma da IA no tempo determinado
+        if getattr(game, "ai_mode", False) and game.active_modal is None and game.state not in [STATE_COMBAT_ENEMY, STATE_GAME_OVER, STATE_VICTORY]:
+            dt = clock.get_time() / 1000.0
+            game.ai_action_timer += dt
+            if game.ai_action_timer >= getattr(game, "ai_speed_delay", 0.35):
+                game.ai_action_timer = 0.0
+                executar_passo_ia(game)
 
         # ======================================================
         # START
@@ -1820,6 +2549,7 @@ def run_game(ai_player=None):
             btn = render_start(game)
 
             if clicked and btn.collidepoint(mouse_pos):
+                audio_manager.tocar_som("click")
                 game.state = STATE_BLESSING
 
         # ======================================================
@@ -1833,6 +2563,7 @@ def run_game(ai_player=None):
             if clicked and bencao_id:
                 sucesso = aplicar_bencao(bencao_id, game.protagonista)
                 if sucesso:
+                    audio_manager.tocar_som("heal")
                     if game.map_system.no_atual:
                         game.map_system.no_atual.feito = True
                     game.mostrar_mensagem(f"✦ Dádiva concedida: {game.protagonista.bencao_inicial}!", 75)
@@ -1853,6 +2584,7 @@ def run_game(ai_player=None):
                     if n_rect.collidepoint(mouse_pos):
                         sucesso = game.map_system.avancar_para(no.node_id)
                         if sucesso:
+                            audio_manager.tocar_som("click")
                             if no.tipo in ["combate", "elite", "boss"]:
                                 game.inimigo = gerar_inimigo(no.dificuldade)
                                 game.inimigo_sprite = criar_sprite_inimigo(game.inimigo.nome)
@@ -1897,7 +2629,12 @@ def run_game(ai_player=None):
 
         elif game.state == STATE_CAMPFIRE:
 
-            screen.fill(BG)
+            bg_scene = get_scene_background("Runnes", darken=180)
+            if bg_scene:
+                screen.blit(bg_scene, (0, 0))
+            else:
+                screen.fill(BG)
+
             game.render_hud()
 
             game.render_text(
@@ -1912,7 +2649,7 @@ def run_game(ai_player=None):
 
             game.render_text(
                 screen,
-                "O calor das brasas abriga sua alma cansada. Escolha seu refúgio.",
+                "O calor das brasas abriga sua alma cansada. Escolha: Curar Vida ou Upar Carta.",
                 font_small,
                 GRAY,
                 WIDTH // 2,
@@ -1920,41 +2657,47 @@ def run_game(ai_player=None):
                 center=True
             )
 
-            # Cartas de Escolha
-            rest_rect = pygame.Rect(WIDTH // 2 - 260, 290, 240, 160)
-            medit_rect = pygame.Rect(WIDTH // 2 + 20, 290, 240, 160)
+            # 2 Opções da Fogueira: Curar Vida ou Upar Carta
+            rest_rect = pygame.Rect(WIDTH // 2 - 270, 290, 250, 160)
+            forge_rect = pygame.Rect(WIDTH // 2 + 20, 290, 250, 160)
 
             hover_rest = rest_rect.collidepoint(mouse_pos)
-            hover_medit = medit_rect.collidepoint(mouse_pos)
+            hover_forge = forge_rect.collidepoint(mouse_pos)
 
-            # Opção 1: Descansar
-            draw_round_rect(screen, (38, 24, 28) if hover_rest else (30, 20, 24), rest_rect, 12, RED if hover_rest else (90, 45, 52), 2)
+            # Opção 1: Curar Vida
+            draw_round_rect(screen, (38, 24, 28) if hover_rest else (30, 20, 24), rest_rect, 12, RED if hover_rest else (90, 45, 52), 2 if hover_rest else 1)
             draw_icon_flame(screen, rest_rect.centerx, rest_rect.top + 38, 18, (255, 120, 60))
-            game.render_text(screen, "DESCANSAR", font_medium, WHITE, rest_rect.centerx, rest_rect.top + 75, center=True)
+            game.render_text(screen, "CURAR VIDA", font_medium, WHITE, rest_rect.centerx, rest_rect.top + 75, center=True)
             game.render_text(screen, "Recupera +30% de Vida", font_tiny, RED, rest_rect.centerx, rest_rect.top + 105, center=True)
             cura_val = int(game.protagonista.vida_maxima * 0.3)
             game.render_text(screen, f"(+{cura_val} HP)", font_tiny, GRAY, rest_rect.centerx, rest_rect.top + 128, center=True)
 
-            # Opção 2: Meditar
-            draw_round_rect(screen, (28, 22, 38) if hover_medit else (24, 18, 32), medit_rect, 12, PURPLE if hover_medit else (75, 45, 95), 2)
-            draw_energy_orb(screen, medit_rect.centerx, medit_rect.top + 38, 14, filled=True)
-            game.render_text(screen, "MEDITAR", font_medium, WHITE, medit_rect.centerx, medit_rect.top + 75, center=True)
-            game.render_text(screen, "Restaura +40 de Sanidade", font_tiny, PURPLE, medit_rect.centerx, medit_rect.top + 105, center=True)
-            game.render_text(screen, "Purifica a mente da loucura", font_tiny, GRAY, medit_rect.centerx, medit_rect.top + 128, center=True)
+            # Opção 2: Upar Carta
+            draw_round_rect(screen, (34, 30, 22) if hover_forge else (26, 24, 18), forge_rect, 12, GOLD if hover_forge else (85, 75, 50), 2 if hover_forge else 1)
+            draw_icon_sword(screen, forge_rect.centerx, forge_rect.top + 38, 15, GOLD)
+            game.render_text(screen, "UPAR CARTA", font_medium, WHITE, forge_rect.centerx, forge_rect.top + 75, center=True)
+            game.render_text(screen, "Melhora 1 carta permanentemente", font_tiny, GOLD, forge_rect.centerx, forge_rect.top + 105, center=True)
+            game.render_text(screen, "(+3 Dano / +3 Bloqueio / Buff)", font_tiny, GRAY, forge_rect.centerx, forge_rect.top + 128, center=True)
+
+            # Partículas de brasas contínuas da fogueira
+            if hasattr(game, "vfx") and game.vfx:
+                game.vfx.emit_campfire_ember(WIDTH // 2, 450)
 
             if clicked:
                 if hover_rest:
-                    game.protagonista.curar(int(game.protagonista.vida_maxima * 0.3))
+                    cura_hp = int(game.protagonista.vida_maxima * 0.3)
+                    game.protagonista.curar(cura_hp)
+                    audio_manager.tocar_som("heal")
+                    game.spawn_particles_heal(WIDTH // 2, HEIGHT // 2)
+                    game.spawn_floating_text(f"+{cura_hp} HP", GREEN, WIDTH // 2, HEIGHT // 2)
+                    game.mostrar_mensagem(f"✦ Você descansou na fogueira (+{cura_hp} HP)!", 70)
                     if game.map_system.no_atual:
                         game.map_system.no_atual.feito = True
                     game.state = STATE_MAP
 
-                elif hover_medit:
-                    if hasattr(game.protagonista, "alterar_sanidade"):
-                        game.protagonista.alterar_sanidade(40)
-                    if game.map_system.no_atual:
-                        game.map_system.no_atual.feito = True
-                    game.state = STATE_MAP
+                elif hover_forge:
+                    audio_manager.tocar_som("click")
+                    game.active_modal = "aprimorar"
 
         # ======================================================
         # COMBAT - PLAYER
@@ -1966,13 +2709,15 @@ def run_game(ai_player=None):
 
             end_btn, reroll_btn = render_combat_player(game)
 
-            if clicked and end_btn.collidepoint(mouse_pos):
-                if hasattr(game.protagonista, "processar_status_fim_turno"):
-                    game.protagonista.processar_status_fim_turno()
-                if hasattr(game.protagonista, "descarte"):
-                    game.protagonista.descarte.extend(game.protagonista.mao)
-                game.protagonista.mao.clear()
+            # Clique para abrir baralho ou descarte durante o combate
+            if clicked and hasattr(game, "draw_pile_rect") and game.draw_pile_rect.collidepoint(mouse_pos):
+                game.active_modal = "baralho"
+            elif clicked and hasattr(game, "discard_rect") and game.discard_rect.collidepoint(mouse_pos):
+                game.active_modal = "descarte"
 
+            elif clicked and end_btn.collidepoint(mouse_pos):
+                audio_manager.tocar_som("click")
+                game.protagonista.finalizar_turno()
                 game.log_combat("Turno encerrado pelo Herói", GRAY)
                 game.enemy_turn_timer = 45
                 game.state = STATE_COMBAT_ENEMY
@@ -1980,6 +2725,7 @@ def run_game(ai_player=None):
             elif clicked and reroll_btn.collidepoint(mouse_pos):
                 sucesso = game.protagonista.usar_reroll()
                 if sucesso:
+                    audio_manager.tocar_som("click")
                     game.log_combat("Reroll: Mão descartada e 5 novas cartas!", GOLD)
                     game.mostrar_mensagem("Mão descartada e 5 novas cartas compradas!", 60)
                 else:
@@ -1991,18 +2737,39 @@ def run_game(ai_player=None):
                     if p_rect.collidepoint(mouse_pos):
                         pocao = game.protagonista.pocoes[p_idx] if p_idx < len(game.protagonista.pocoes) else None
                         if pocao:
+                            nome_poc = pocao.nome
+                            tipo_poc = getattr(pocao, "efeito_tipo", "")
+                            val_poc = getattr(pocao, "valor", 12)
                             sucesso = game.protagonista.usar_pocao(p_idx, game.inimigo)
                             if sucesso:
-                                game.mostrar_mensagem(f"{pocao.nome} usada!", 60)
-                                game.log_combat(f"[+] {pocao.nome} utilizada!", GREEN)
-                                if getattr(pocao, "tipo", "") == "dano" and game.inimigo_sprite:
-                                    game.inimigo_sprite.trigger_hurt()
-                                elif getattr(pocao, "tipo", "") == "escudo" and game.heroi_sprite:
-                                    game.heroi_sprite.trigger_defend()
+                                audio_manager.tocar_som("potion")
+                                game.mostrar_mensagem(f"{nome_poc} usada!", 60)
+                                game.log_combat(f"[+] {nome_poc} utilizada!", GREEN)
+                                if tipo_poc == "dano":
+                                    if game.inimigo_sprite:
+                                        game.inimigo_sprite.trigger_hurt()
+                                    game.dano_total_causado += val_poc
+                                    game.spawn_floating_text(f"-{val_poc}", RED, 940, 270)
+                                    game.spawn_particles_slash(940, 270, (255, 100, 100))
+                                    game.trigger_shake(0.35)
+                                elif tipo_poc == "bloqueio":
+                                    if game.heroi_sprite:
+                                        game.heroi_sprite.trigger_defend()
+                                    game.spawn_floating_text(f"+{val_poc} BLQ", CYAN, 260, 270)
+                                    game.spawn_particles_block(260, 270)
+                                elif tipo_poc == "cura":
+                                    game.spawn_floating_text(f"+{val_poc} HP", GREEN, 260, 270)
+                                    game.spawn_particles_heal(260, 270)
+                                    audio_manager.tocar_som("heal")
+                                elif tipo_poc == "sanidade":
+                                    game.spawn_floating_text(f"+{val_poc} SAN", PURPLE, 260, 270)
+                                    game.spawn_particles_heal(260, 270)
+                                    audio_manager.tocar_som("heal")
 
                                 if not game.inimigo.esta_vivo():
                                     if game.inimigo_sprite:
                                         game.inimigo_sprite.trigger_dead()
+                                    audio_manager.tocar_som("victory")
                                     game.log_combat(f"[*] {game.inimigo.nome} derrotado!", GOLD)
                                     game.gerar_recompensas()
                                     game.state = STATE_REWARD
@@ -2035,33 +2802,71 @@ def run_game(ai_player=None):
                     if energia < custo:
                         game.mostrar_mensagem("Energia insuficiente!", 75)
                     else:
+                        ehp_antes = game.inimigo.vida
+                        hblq_antes = getattr(game.protagonista, "bloqueio", 0)
+                        hhp_antes = game.protagonista.vida
+                        hsan_antes = getattr(game.protagonista, "sanidade", 100)
+
                         sucesso = game.protagonista.jogar_carta(carta, game.inimigo)
 
                         if sucesso is not False:
                             game.last_played = carta
                             game.mostrar_mensagem(f"✦ {carta.nome}", 60)
 
-                            # Feedback visual animado
+                            # Feedback visual, partículas e popups flutuantes
+                            dano_causado = ehp_antes - game.inimigo.vida
+                            if dano_causado > 0:
+                                game.dano_total_causado += dano_causado
+                                game.spawn_floating_text(f"-{dano_causado}", RED, 940, 270)
+                                if game.heroi_sprite:
+                                    game.heroi_sprite.trigger_attack()
+                                if game.inimigo_sprite:
+                                    game.inimigo_sprite.trigger_hurt()
+                                game.spawn_particles_slash(940, 270)
+                                if dano_causado >= 15:
+                                    game.trigger_shake(0.55)
+                                    audio_manager.tocar_som("heavy_hit")
+                                else:
+                                    game.trigger_shake(0.3)
+                                    audio_manager.tocar_som("sword")
+
+                            blq_ganho = getattr(game.protagonista, "bloqueio", 0) - hblq_antes
+                            if blq_ganho > 0:
+                                game.spawn_floating_text(f"+{blq_ganho} BLQ", CYAN, 260, 270)
+                                if game.heroi_sprite:
+                                    game.heroi_sprite.trigger_defend()
+                                game.spawn_particles_block(260, 270)
+                                if dano_causado <= 0:
+                                    audio_manager.tocar_som("shield")
+
+                            cura_ganha = game.protagonista.vida - hhp_antes
+                            if cura_ganha > 0:
+                                game.spawn_floating_text(f"+{cura_ganha} HP", GREEN, 260, 240)
+                                game.spawn_particles_heal(260, 240)
+                                audio_manager.tocar_som("heal")
+
+                            san_dif = getattr(game.protagonista, "sanidade", 100) - hsan_antes
+                            if san_dif < 0:
+                                game.spawn_floating_text(f"{san_dif} SAN", (220, 60, 60), 260, 240)
+                                game.spawn_particles_madness(260, 240)
+                                audio_manager.tocar_som("madness")
+                            elif san_dif > 0:
+                                game.spawn_floating_text(f"+{san_dif} SAN", PURPLE, 260, 240)
+
+                            if dano_causado <= 0 and blq_ganho <= 0 and cura_ganha <= 0 and san_dif >= 0:
+                                audio_manager.tocar_som("click")
+
+                            # Log descritivo
                             dano = getattr(carta, "dano", 0)
                             bloqueio = getattr(carta, "bloqueio", 0)
                             if dano > 0 and bloqueio > 0:
                                 game.log_combat(f"> {carta.nome}: {dano} dano, +{bloqueio} escudo", ORANGE)
-                                if game.heroi_sprite:
-                                    game.heroi_sprite.trigger_attack()
-                                if game.inimigo_sprite:
-                                    game.inimigo_sprite.trigger_hurt()
                             elif dano > 0:
                                 hits = getattr(carta, "hits", 1)
                                 d_str = f"{dano}x{hits}" if hits > 1 else f"{dano}"
                                 game.log_combat(f"> {carta.nome}: {d_str} de dano", RED)
-                                if game.heroi_sprite:
-                                    game.heroi_sprite.trigger_attack()
-                                if game.inimigo_sprite:
-                                    game.inimigo_sprite.trigger_hurt()
                             elif bloqueio > 0:
                                 game.log_combat(f"+ {carta.nome}: +{bloqueio} de bloqueio", BLUE)
-                                if game.heroi_sprite:
-                                    game.heroi_sprite.trigger_defend()
                             elif getattr(carta, "draw", 0) > 0:
                                 game.log_combat(f"> {carta.nome}: comprou {carta.draw} cartas", CYAN)
                             elif getattr(carta, "ritual", False):
@@ -2072,12 +2877,14 @@ def run_game(ai_player=None):
                             if not game.inimigo.esta_vivo():
                                 if game.inimigo_sprite:
                                     game.inimigo_sprite.trigger_dead()
+                                audio_manager.tocar_som("victory")
                                 game.log_combat(f"[*] {game.inimigo.nome} derrotado!", GOLD)
                                 game.gerar_recompensas()
                                 game.state = STATE_REWARD
                             elif not game.protagonista.esta_vivo():
                                 if game.heroi_sprite:
                                     game.heroi_sprite.trigger_dead()
+                                audio_manager.tocar_som("madness")
                                 game.log_combat("O Herói foi derrotado...", RED)
                                 game.state = STATE_GAME_OVER
 
@@ -2102,17 +2909,42 @@ def run_game(ai_player=None):
                 if game.inimigo:
                     game.log_combat(f"v {game.inimigo.nome}: {intencao_desc.strip()}", (255, 130, 130))
 
+                hp_antes = game.protagonista.vida
+                eblq_antes = getattr(game.inimigo, "bloqueio", 0)
+
                 game.inimigo.executar_intencao(game.protagonista)
+
+                dano_sofrido = hp_antes - game.protagonista.vida
+                if dano_sofrido > 0:
+                    game.dano_total_recebido += dano_sofrido
+                    game.spawn_floating_text(f"-{dano_sofrido}", RED, 260, 280)
+                    if game.heroi_sprite:
+                        game.heroi_sprite.trigger_hurt()
+                    game.spawn_particles_slash(260, 280, (255, 50, 50))
+                    game.trigger_shake(0.65)
+                    audio_manager.tocar_som("heavy_hit")
+                elif dano_sofrido < 0:
+                    game.spawn_floating_text(f"+{-dano_sofrido} HP", GREEN, 260, 280)
+                    game.spawn_particles_heal(260, 280)
+                    audio_manager.tocar_som("heal")
+
+                blq_ganho = getattr(game.inimigo, "bloqueio", 0) - eblq_antes
+                if blq_ganho > 0:
+                    game.spawn_floating_text(f"+{blq_ganho} BLQ", BLUE, 940, 280)
+                    game.spawn_particles_block(940, 280)
+                    if dano_sofrido <= 0:
+                        audio_manager.tocar_som("shield")
 
                 if not game.protagonista.esta_vivo():
                     if game.heroi_sprite:
                         game.heroi_sprite.trigger_dead()
+                    audio_manager.tocar_som("madness")
                     game.log_combat("O Herói foi derrotado...", RED)
                     game.state = STATE_GAME_OVER
                 else:
                     if hasattr(game.inimigo, "inicio_turno"):
                         game.inimigo.inicio_turno()
-                    game.inimigo.definir_intencao()
+                    game.inimigo.definir_intencao(game.protagonista)
                     game.protagonista.inicio_turno()
                     game.log_combat("Turno do Herói iniciado!", CYAN)
 
@@ -2152,6 +2984,7 @@ def run_game(ai_player=None):
                 game.draw_card_tooltip(carta, mouse_pos[0], mouse_pos[1])
 
                 if clicked:
+                    audio_manager.tocar_som("click")
                     game.protagonista.adicionar_carta(carta)
                     if game.map_system.no_atual:
                         game.map_system.no_atual.feito = True
@@ -2173,6 +3006,7 @@ def run_game(ai_player=None):
             )
 
             if clicked and btn_skip.collidepoint(mouse_pos):
+                audio_manager.tocar_som("click")
                 if game.map_system.no_atual:
                     game.map_system.no_atual.feito = True
                     if game.map_system.no_atual.tipo == "boss":
@@ -2187,6 +3021,17 @@ def run_game(ai_player=None):
         # ======================================================
 
         elif game.state == STATE_GAME_OVER:
+            if not getattr(game, "run_registrada", False):
+                game.run_registrada = True
+                audio_manager.tocar_som("madness")
+                andar = game.map_system.no_atual.andar if game.map_system.no_atual else 0
+                run_history.registrar_fim_de_run(
+                    vitoria=False,
+                    andar_alcancado=andar,
+                    protagonista=game.protagonista,
+                    dano_causado=game.dano_total_causado,
+                    dano_recebido=game.dano_total_recebido
+                )
 
             screen.fill(BG)
 
@@ -2196,7 +3041,7 @@ def run_game(ai_player=None):
                 font_title,
                 RED,
                 WIDTH // 2,
-                190,
+                90,
                 center=True
             )
 
@@ -2206,20 +3051,37 @@ def run_game(ai_player=None):
                 font_medium,
                 GRAY,
                 WIDTH // 2,
-                245,
+                140,
                 center=True
             )
+
+            # Cartão de Estatísticas da Partida
+            stats_rect = pygame.Rect(WIDTH // 2 - 280, 180, 560, 220)
+            draw_round_rect(screen, (22, 24, 34), stats_rect, 12, (75, 45, 52), 2)
+            andar = game.map_system.no_atual.andar if game.map_system.no_atual else 0
+            game.render_text(screen, "RESUMO DA JORNADA", font_medium, GOLD, WIDTH // 2, 205, center=True)
+            game.render_text(screen, f"Andar Alcançado: {andar} / 15", font_small, WHITE, stats_rect.x + 35, 240)
+            game.render_text(screen, f"Dano Total Causado: {game.dano_total_causado}", font_small, (240, 120, 120), stats_rect.x + 35, 270)
+            game.render_text(screen, f"Dano Sofrido: {game.dano_total_recebido}", font_small, (230, 80, 90), stats_rect.x + 35, 300)
+            game.render_text(screen, f"Ouro Restante: {game.protagonista.ouro}", font_small, GOLD, stats_rect.x + 35, 330)
+
+            hist = run_history.carregar_historico()
+            st = hist.get("stats", {})
+            game.render_text(screen, f"Total de Runs: {st.get('runs_totais', 0)}", font_small, CYAN, stats_rect.x + 320, 240)
+            game.render_text(screen, f"Vitórias na Carreira: {st.get('vitorias', 0)}", font_small, GREEN, stats_rect.x + 320, 270)
+            game.render_text(screen, f"Maior Andar: {st.get('andar_maximo', 0)}", font_small, GOLD, stats_rect.x + 320, 300)
+            game.render_text(screen, f"Relíquias Descobertas: {len(st.get('reliquias_descobertas', []))}", font_small, PURPLE, stats_rect.x + 320, 330)
 
             if hasattr(game, "heroi_sprite") and game.heroi_sprite:
                 game.heroi_sprite.play("dead", loop=False)
                 game.heroi_sprite.update()
-                game.heroi_sprite.draw(screen, WIDTH // 2, 480)
+                game.heroi_sprite.draw(screen, WIDTH // 2, 490)
 
             btn_rect = pygame.Rect(
                 WIDTH // 2 - 110,
-                535,
+                550,
                 220,
-                55
+                50
             )
 
             btn = draw_button(
@@ -2239,6 +3101,16 @@ def run_game(ai_player=None):
         # ======================================================
 
         elif game.state == STATE_VICTORY:
+            if not getattr(game, "run_registrada", False):
+                game.run_registrada = True
+                audio_manager.tocar_som("victory")
+                run_history.registrar_fim_de_run(
+                    vitoria=True,
+                    andar_alcancado=15,
+                    protagonista=game.protagonista,
+                    dano_causado=game.dano_total_causado,
+                    dano_recebido=game.dano_total_recebido
+                )
 
             screen.fill(BG)
 
@@ -2248,40 +3120,56 @@ def run_game(ai_player=None):
                 font_title,
                 GOLD,
                 WIDTH // 2,
-                170,
+                80,
                 center=True
             )
 
             game.render_text(
                 screen,
-                "ATO 1 CONCLUÍDO",
+                "ATO 1 CONCLUÍDO COM VITÓRIA!",
                 font_large,
                 GREEN,
                 WIDTH // 2,
-                225,
+                130,
                 center=True
             )
 
             game.render_text(
                 screen,
-                "Mas a verdadeira descida apenas começou...",
+                "O Devorador de Mentes foi banido para os confins do Vazio.",
                 font_small,
                 GRAY,
                 WIDTH // 2,
-                265,
+                168,
                 center=True
             )
+
+            # Cartão de Estatísticas da Partida
+            stats_rect = pygame.Rect(WIDTH // 2 - 280, 195, 560, 220)
+            draw_round_rect(screen, (22, 28, 26), stats_rect, 12, (50, 95, 65), 2)
+            game.render_text(screen, "REGISTRO DE CONQUISTA", font_medium, GOLD, WIDTH // 2, 220, center=True)
+            game.render_text(screen, f"Andar Concluído: 15 / 15", font_small, GREEN, stats_rect.x + 35, 255)
+            game.render_text(screen, f"Dano Total Causado: {game.dano_total_causado}", font_small, (240, 120, 120), stats_rect.x + 35, 285)
+            game.render_text(screen, f"Ouro Acumulado: {game.protagonista.ouro}", font_small, GOLD, stats_rect.x + 35, 315)
+            game.render_text(screen, f"Sanidade Restante: {game.protagonista.sanidade}/100", font_small, PURPLE, stats_rect.x + 35, 345)
+
+            hist = run_history.carregar_historico()
+            st = hist.get("stats", {})
+            game.render_text(screen, f"Total de Runs: {st.get('runs_totais', 0)}", font_small, CYAN, stats_rect.x + 320, 255)
+            game.render_text(screen, f"Vitórias na Carreira: {st.get('vitorias', 0)}", font_small, GREEN, stats_rect.x + 320, 285)
+            game.render_text(screen, f"Cartas no Deck: {len(game.protagonista.baralho)}", font_small, WHITE, stats_rect.x + 320, 315)
+            game.render_text(screen, f"Relíquias Adquiridas: {len(game.protagonista.reliquias)}", font_small, GOLD, stats_rect.x + 320, 345)
 
             if hasattr(game, "heroi_sprite") and game.heroi_sprite:
                 game.heroi_sprite.play("idle", loop=True)
                 game.heroi_sprite.update()
-                game.heroi_sprite.draw(screen, WIDTH // 2, 480)
+                game.heroi_sprite.draw(screen, WIDTH // 2, 490)
 
             btn_rect = pygame.Rect(
                 WIDTH // 2 - 110,
-                535,
+                550,
                 220,
-                55
+                50
             )
 
             btn = draw_button(
@@ -2290,7 +3178,8 @@ def run_game(ai_player=None):
                 btn_rect.y,
                 btn_rect.w,
                 btn_rect.h,
-                hover=btn_rect.collidepoint(mouse_pos)
+                hover=btn_rect.collidepoint(mouse_pos),
+                accent_color=GOLD
             )
 
             if clicked and btn.collidepoint(mouse_pos):
@@ -2348,6 +3237,7 @@ def run_game(ai_player=None):
                     game.draw_card(c, cx, cy, width=card_w, height=card_h, hover=c_hover)
 
                     if clicked and c_hover:
+                        audio_manager.tocar_som("madness")
                         game.protagonista.ouro -= game.custo_remocao
                         game.protagonista.baralho.pop(c_idx)
                         game.custo_remocao += 25
@@ -2447,6 +3337,7 @@ def run_game(ai_player=None):
 
                     if clicked and c_rect.collidepoint(mouse_pos):
                         if can_afford:
+                            audio_manager.tocar_som("click")
                             game.protagonista.ouro -= preco
                             game.protagonista.adicionar_carta(carta)
                             game.loja_cartas.remove(item)
@@ -2497,6 +3388,7 @@ def run_game(ai_player=None):
                         elif not has_slot:
                             game.mostrar_mensagem("❌ Cinto de poções cheio!", 60)
                         else:
+                            audio_manager.tocar_som("potion")
                             game.protagonista.ouro -= preco
                             game.protagonista.adicionar_pocao(pocao.clone())
                             game.loja_pocoes.remove(p_item)
@@ -2526,6 +3418,7 @@ def run_game(ai_player=None):
 
                     if clicked and rr.collidepoint(mouse_pos):
                         if can_afford:
+                            audio_manager.tocar_som("forge")
                             game.protagonista.ouro -= preco
                             game.protagonista.adicionar_reliquia(reliquia.clone())
                             game.loja_reliquias.clear()
@@ -2554,6 +3447,7 @@ def run_game(ai_player=None):
 
                 if clicked and btn_purge.collidepoint(mouse_pos):
                     if purge_can:
+                        audio_manager.tocar_som("click")
                         game.modo_remocao = True
                     else:
                         game.mostrar_mensagem("❌ Ouro insuficiente para remoção!", 60)
@@ -2570,6 +3464,7 @@ def run_game(ai_player=None):
                 )
 
                 if clicked and btn_leave.collidepoint(mouse_pos):
+                    audio_manager.tocar_som("click")
                     if game.map_system.no_atual:
                         game.map_system.no_atual.feito = True
                     game.state = STATE_MAP
@@ -2642,6 +3537,7 @@ def run_game(ai_player=None):
                     accent_color=GOLD
                 )
                 if clicked and btn_cont.collidepoint(mouse_pos):
+                    audio_manager.tocar_som("click")
                     if game.map_system.no_atual:
                         game.map_system.no_atual.feito = True
                     game.state = STATE_MAP
@@ -2664,6 +3560,7 @@ def run_game(ai_player=None):
 
                     if clicked and op_rect.collidepoint(mouse_pos):
                         if is_avail:
+                            audio_manager.tocar_som("click")
                             resultado = opcao.executar(game.protagonista, game)
                             game.ultimo_resultado_evento = resultado
                         else:
@@ -2705,8 +3602,57 @@ def run_game(ai_player=None):
 
             game.msg_timer -= 1
 
+        # Renderiza modal de cartas interativo se ativo
+        if game.active_modal is not None:
+            if game.active_modal == "baralho":
+                btn_close, _ = render_cards_modal(game, "BARALHO DO HERÓI", game.protagonista.baralho, mouse_pos, clickable=False, clicked=modal_consumiu_clique)
+                if modal_consumiu_clique and btn_close.collidepoint(mouse_pos):
+                    audio_manager.tocar_som("click")
+                    game.active_modal = None
+            elif game.active_modal == "descarte":
+                btn_close, _ = render_cards_modal(game, "PILHA DE DESCARTE", getattr(game.protagonista, "descarte", []), mouse_pos, clickable=False, clicked=modal_consumiu_clique)
+                if modal_consumiu_clique and btn_close.collidepoint(mouse_pos):
+                    audio_manager.tocar_som("click")
+                    game.active_modal = None
+            elif game.active_modal == "aprimorar":
+                btn_close, clicked_card = render_cards_modal(game, "FORJA DA FOGUEIRA - ESCOLHA UMA CARTA", game.protagonista.baralho, mouse_pos, clickable=True, clicked=modal_consumiu_clique)
+                if modal_consumiu_clique:
+                    if btn_close.collidepoint(mouse_pos):
+                        audio_manager.tocar_som("click")
+                        game.active_modal = None
+                    elif clicked_card is not None:
+                        c = clicked_card
+                        if not getattr(c, "aprimorada", False):
+                            c.aprimorar()
+                            audio_manager.tocar_som("forge")
+                            game.trigger_shake(0.4)
+                            game.spawn_particles_slash(WIDTH // 2, HEIGHT // 2, GOLD)
+                            game.spawn_floating_text(f"+ {c.nome}+!", GOLD, WIDTH // 2, HEIGHT // 2)
+                            game.mostrar_mensagem(f"✦ {c.nome} foi aprimorada!", 75)
+                            game.active_modal = None
+                            if game.map_system.no_atual:
+                                game.map_system.no_atual.feito = True
+                            game.state = STATE_MAP
+                        else:
+                            game.mostrar_mensagem("❌ Esta carta já foi aprimorada!", 50)
+
+        # Atualiza e desenha partículas visuais (VFX: faíscas, escudos, cura, névoa, brasas)
+        game.update_and_render_vfx(screen)
+
+        # Atualiza e desenha textos flutuantes de combate (dano, cura, bloqueio, sanidade)
+        game.update_and_render_floating_texts(screen)
+
+        # Renderiza vinheta de insanidade se a sanidade estiver baixa
+        render_insanity_vignette(screen, getattr(game.protagonista, "sanidade", 100))
+
         # Renderiza tooltips de HUD (Sanidade, HP, Poções, Relíquias) na camada superior absoluta
         game.render_hud_tooltip()
+
+        # Aplica tremor de câmera (Screen Shake) instantâneo no frame se houver trauma ativo
+        if hasattr(game, "vfx") and game.vfx:
+            ox, oy = game.vfx.shake.update()
+            if ox != 0 or oy != 0:
+                screen.scroll(ox, oy)
 
         pygame.display.flip()
         clock.tick(60)

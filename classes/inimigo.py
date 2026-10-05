@@ -106,21 +106,26 @@ class Inimigo(Personagem):
         tipo = self.intencao.get("tipo")
         if tipo == "ataque":
             dano = self.calcular_dano_causado(self.intencao.get("valor", 0))
-            return f"ATACAR ({dano} Dano)"
+            desc = f"ATACAR ({dano} Dano)"
         elif tipo == "defesa":
-            return f"DEFENDER (+{self.intencao.get('valor', 0)} Bloqueio)"
+            desc = f"DEFENDER (+{self.intencao.get('valor', 0)} Bloqueio)"
         elif tipo == "debuff":
             debuff = self.intencao.get("debuff", "")
-            return f"DEBUFF (+{debuff.title()})"
+            desc = f"DEBUFF (+{debuff.title()})"
         elif tipo == "buff":
             buff = self.intencao.get("buff", "")
-            return f"BUFF (+{self.intencao.get('valor', 0)} {buff.title()})"
+            desc = f"BUFF (+{self.intencao.get('valor', 0)} {buff.title()})"
         elif tipo == "status":
-            return f"INSERIR STATUS ({self.intencao.get('nome', 'Status')})"
+            desc = f"INSERIR STATUS ({self.intencao.get('nome', 'Status')})"
         elif tipo == "dano_sanidade":
-            return f"DANO MENTAL (-{self.intencao.get('valor', 0)} Sanidade)"
+            desc = f"DANO MENTAL (-{self.intencao.get('valor', 0)} Sanidade)"
+        else:
+            desc = "Ação desconhecida."
 
-        return "Ação desconhecida."
+        if self.intencao.get("bloqueio", 0) > 0 and tipo != "defesa":
+            desc += f" + DEFESA (+{self.intencao['bloqueio']})"
+
+        return desc
 
     def executar_intencao(self, alvo):
         if not self.esta_vivo() or not self.intencao:
@@ -154,6 +159,10 @@ class Inimigo(Personagem):
         elif tipo == "dano_sanidade":
             if hasattr(alvo, "alterar_sanidade"):
                 alvo.alterar_sanidade(-self.intencao["valor"])
+
+        # Se a intenção possui ganho de bloqueio acoplado
+        if self.intencao.get("bloqueio", 0) > 0 and tipo != "defesa":
+            self.ganhar_bloqueio(self.intencao["bloqueio"])
 
         self.intencao = None
         self.turnos_ativos += 1
@@ -217,10 +226,10 @@ class Rastejante(Inimigo):
             self.intencao = {
                 "tipo": "ataque",
                 "valor": self.dano_base,
+                "bloqueio": 4,
                 "nome": "Mordida Rápida",
                 "intent_enum": Intent.ATTACK
             }
-            self.ganhar_bloqueio(4)
         self.historico_acoes.append(self.intencao["tipo"])
         return self.intencao
 
@@ -271,9 +280,26 @@ class GuardiaoElite(Inimigo):
 class BossDevorador(Inimigo):
     def __init__(self):
         super().__init__("Devorador de Mentes (CHEFE)", vida_maxima=200, dano_base=15, bloqueio_base=18)
+        self.fase_despertar = False
 
     def definir_intencao(self, jogador=None):
         fase = self.checar_fases()
+
+        # Ativação épica da Fase 2: Despertar do Vazio (< 50% HP)
+        if not self.fase_despertar and self.vida <= self.vida_maxima * 0.5:
+            self.fase_despertar = True
+            self.aplicar_forca(2)
+            self.intencao = {
+                "tipo": "buff",
+                "buff": "forca",
+                "valor": 2,
+                "bloqueio": 18,
+                "nome": "Despertar do Vazio",
+                "intent_enum": Intent.BUFF
+            }
+            self.historico_acoes.append("buff")
+            return self.intencao
+
         if fase == "desespero":
             self.intencao = {
                 "tipo": "defesa",
@@ -284,6 +310,39 @@ class BossDevorador(Inimigo):
             self.historico_acoes.append("defesa")
             return self.intencao
 
+        # Ciclo da Fase 2 (Despertado)
+        if self.fase_despertar:
+            ciclo = self.turnos_ativos % 3
+            if ciclo == 0:
+                self.intencao = {
+                    "tipo": "dano_sanidade",
+                    "valor": 14,
+                    "bloqueio": 10,
+                    "nome": "Singularidade Abissal",
+                    "intent_enum": Intent.DEBUFF
+                }
+            elif ciclo == 1:
+                dano = self.dano_base + 6 + (4 if self.em_frenesi else 0)
+                self.intencao = {
+                    "tipo": "ataque",
+                    "valor": dano,
+                    "status_tipo": "queimadura",
+                    "nome": "Invasão Cósmica",
+                    "intent_enum": Intent.ATTACK
+                }
+            else:
+                dano = self.dano_base + 10 + (4 if self.em_frenesi else 0)
+                self.intencao = {
+                    "tipo": "ataque",
+                    "valor": dano,
+                    "bloqueio": 8,
+                    "nome": "Rasgar o Véu",
+                    "intent_enum": Intent.ATTACK
+                }
+            self.historico_acoes.append(self.intencao["tipo"])
+            return self.intencao
+
+        # Ciclo da Fase 1 Padrão
         ciclo = self.turnos_ativos % 4
         if ciclo == 0:
             self.intencao = {
@@ -345,10 +404,10 @@ class GuerreiroEsqueleto(Inimigo):
             self.intencao = {
                 "tipo": "ataque",
                 "valor": self.dano_base - 1 + (2 if self.em_frenesi else 0),
+                "bloqueio": 5,
                 "nome": "Pancada com Escudo",
                 "intent_enum": Intent.ATTACK
             }
-            self.ganhar_bloqueio(5)
         self.historico_acoes.append(self.intencao["tipo"])
         return self.intencao
 
@@ -386,10 +445,10 @@ class ArqueiroEsqueleto(Inimigo):
             self.intencao = {
                 "tipo": "ataque",
                 "valor": self.dano_base - 2,
+                "bloqueio": 4,
                 "nome": "Disparo Rápido",
                 "intent_enum": Intent.ATTACK
             }
-            self.ganhar_bloqueio(4)
         self.historico_acoes.append(self.intencao["tipo"])
         return self.intencao
 
@@ -451,10 +510,10 @@ class YamabushiElite(Inimigo):
                 "tipo": "buff",
                 "buff": "forca",
                 "valor": 2,
+                "bloqueio": 8,
                 "nome": "Meditação Mística",
                 "intent_enum": Intent.BUFF
             }
-            self.ganhar_bloqueio(8)
         elif ciclo == 1:
             self.intencao = {
                 "tipo": "ataque",
@@ -510,10 +569,10 @@ class LoboAncestralElite(Inimigo):
             self.intencao = {
                 "tipo": "ataque",
                 "valor": self.dano_base + (3 if self.em_frenesi else 0),
+                "bloqueio": 6,
                 "nome": "Mordida Feroz",
                 "intent_enum": Intent.ATTACK
             }
-            self.ganhar_bloqueio(6)
         elif ciclo == 2:
             self.intencao = {
                 "tipo": "ataque",

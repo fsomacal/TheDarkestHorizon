@@ -108,19 +108,14 @@ class AIMacroBrain:
     # ==========================================================
 
     def escolher_fogueira(self, protagonista):
-        """Decide entre curar HP, meditar para sanidade ou aprimorar uma carta."""
+        """Decide na fogueira: ou cura vida ('descansar') ou upa uma carta ('aprimorar')."""
         pct_hp = protagonista.vida / max(1, protagonista.vida_maxima)
-        sanidade = getattr(protagonista, "sanidade", 100)
 
-        # Se HP crítico (< 45%), descanso prioritário
-        if pct_hp < 0.45:
+        # Se HP abaixo de 70%, descanso prioritário para sustentabilidade
+        if pct_hp < 0.70:
             return "descansar", None
 
-        # Se Sanidade perigosamente baixa (<= 50%), meditação é vital para evitar x2 de dano
-        if sanidade <= 50:
-            return "meditar", None
-
-        # Procura a melhor carta para aprimorar (cartas não aprimoradas)
+        # Procura a melhor carta para upar (cartas não aprimoradas)
         cartas_aprimoraveis = [
             (idx, c) for idx, c in enumerate(protagonista.baralho)
             if not getattr(c, "aprimorada", False)
@@ -136,10 +131,8 @@ class AIMacroBrain:
             )
             return "aprimorar", cartas_aprimoraveis[0][0]
 
-        if pct_hp < 0.85:
-            return "descansar", None
-
-        return "meditar", None
+        # Se todas já foram upadas ou não há válidas, cura vida
+        return "descansar", None
 
     # ==========================================================
     # LOJA (COMPRAS E REMOÇÃO INTELIGENTES)

@@ -533,6 +533,62 @@ class Carta:
         import copy
         return copy.deepcopy(self)
 
+    def to_dict(self):
+        """Serializa a carta em um dicionário para o sistema de save."""
+        return {
+            "nome": self.nome,
+            "custo_energia": self.custo_energia,
+            "dano": self.dano,
+            "bloqueio": self.bloqueio,
+            "custo_hp": self.custo_hp,
+            "sanidade_mod": self.sanidade_mod,
+            "ritual": self.ritual,
+            "descricao": self.descricao,
+            "raridade": self.raridade,
+            "efeito_especial": self.efeito_especial,
+            "exaustao": self.exaustao,
+            "retida": self.retida,
+            "ethereal": self.ethereal,
+            "draw": self.draw,
+            "discard": self.discard,
+            "hits": self.hits,
+            "vulneravel": self.vulneravel,
+            "fraco": self.fraco,
+            "forca": self.forca,
+            "energia_extra": self.energia_extra,
+            "tags": list(self.tags),
+            "aprimorada": getattr(self, "aprimorada", False),
+        }
+
+    @classmethod
+    def from_dict(cls, dados):
+        """Reconstrói uma instância de Carta a partir de um dicionário serializado."""
+        c = cls(
+            nome=dados.get("nome", "Golpe Básico"),
+            custo_energia=dados.get("custo_energia", 1),
+            dano=dados.get("dano", 0),
+            bloqueio=dados.get("bloqueio", 0),
+            custo_hp=dados.get("custo_hp", 0),
+            sanidade_mod=dados.get("sanidade_mod", 0),
+            ritual=dados.get("ritual", False),
+            descricao=dados.get("descricao", ""),
+            raridade=dados.get("raridade", "Comum"),
+            efeito_especial=dados.get("efeito_especial", None),
+            exaustao=dados.get("exaustao", False),
+            retida=dados.get("retida", False),
+            ethereal=dados.get("ethereal", False),
+            draw=dados.get("draw", 0),
+            discard=dados.get("discard", 0),
+            hits=dados.get("hits", 1),
+            vulneravel=dados.get("vulneravel", 0),
+            fraco=dados.get("fraco", 0),
+            forca=dados.get("forca", 0),
+            energia_extra=dados.get("energia_extra", 0),
+            tags=dados.get("tags", []),
+        )
+        c.aprimorada = dados.get("aprimorada", False)
+        return c
+
 
 def criar_queimadura():
     """Carta de status que causa dano ao fim do turno se estiver na mão."""
