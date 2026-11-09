@@ -1,3 +1,27 @@
-/__pycache__
-/classes/__pycache__
-*.pyc
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+classes/__pycache__/
+tests/__pycache__/
+
+# Saves e telemetria gerados durante partidas
+save_game.json
+run_history.json
+
+# Ambientes virtuais
+.venv/
+venv/
+ENV/
+env/
+
+# IDEs e Editores
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Testes e cobertura
+.pytest_cache/
+.coverage
+htmlcov/

@@ -1,0 +1,8 @@
+# Dependências do The Darkest Horizon
+# Para instalar: pip install -r requirements.txt
+
+# Engine gráfica e áudio para a interface
+pygame>=2.5.0
+
+# Framework para execução dos testes automatizados
+pytest>=7.0.0
