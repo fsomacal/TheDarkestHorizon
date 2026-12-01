@@ -220,12 +220,21 @@ def criar_evento_fonte_carmesim():
     )
 
 
+_EVENTOS_CRIADORES = {
+    "altar_esquecido": criar_evento_altar_esquecido,
+    "escriba_louco": criar_evento_escriba_louco,
+    "cripta_selada": criar_evento_cripta_selada,
+    "fonte_carmesim": criar_evento_fonte_carmesim,
+}
+
+
 def sortear_evento():
     """Retorna um evento narrativo aleatório pronto para interação."""
-    criadores = [
-        criar_evento_altar_esquecido,
-        criar_evento_escriba_louco,
-        criar_evento_cripta_selada,
-        criar_evento_fonte_carmesim
-    ]
-    return random.choice(criadores)()
+    return random.choice(list(_EVENTOS_CRIADORES.values()))()
+
+
+def obter_evento_por_id(id_evento):
+    criador = _EVENTOS_CRIADORES.get(id_evento)
+    if criador:
+        return criador()
+    return None

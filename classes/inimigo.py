@@ -170,6 +170,36 @@ class Inimigo(Personagem):
     def clone(self):
         return copy.deepcopy(self)
 
+    def to_dict(self):
+        intencao_ser = None
+        if isinstance(self.intencao, dict):
+            intencao_ser = {}
+            for k, v in self.intencao.items():
+                if isinstance(v, Intent):
+                    intencao_ser[k] = v.value
+                else:
+                    intencao_ser[k] = v
+        return {
+            "classe": self.__class__.__name__,
+            "nome": self.nome,
+            "vida": self.vida,
+            "vida_maxima": self.vida_maxima,
+            "energia": self.energia,
+            "energia_maxima": self.energia_maxima,
+            "dano_base": self.dano_base,
+            "bloqueio_base": self.bloqueio_base,
+            "bloqueio": self.bloqueio,
+            "forca": self.forca,
+            "vulneravel": self.vulneravel,
+            "fraco": self.fraco,
+            "turnos_ativos": self.turnos_ativos,
+            "historico_acoes": list(self.historico_acoes),
+            "em_frenesi": self.em_frenesi,
+            "usou_desespero": self.usou_desespero,
+            "fase_despertar": getattr(self, "fase_despertar", False),
+            "intencao": intencao_ser,
+        }
+
 
 # ==============================================================
 # SUBCLASSES DE INIMIGOS
@@ -591,22 +621,188 @@ class LoboAncestralElite(Inimigo):
         return self.intencao
 
 
-def gerar_inimigo(dificuldade="normal"):
+class SacerdoteAbissal(Inimigo):
+    """Inimigo exclusivo da Catedral Abissal (Fase 2) focado em dano psíquico e maldições."""
+    def __init__(self):
+        super().__init__("Sacerdote Abissal", vida_maxima=54, dano_base=9, bloqueio_base=8)
+
+    def definir_intencao(self, jogador=None):
+        self.checar_fases()
+        ciclo = self.turnos_ativos % 3
+        if ciclo == 0:
+            self.intencao = {
+                "tipo": "dano_sanidade",
+                "valor": 10,
+                "bloqueio": 6,
+                "nome": "Litania do Vazio",
+                "intent_enum": Intent.DEBUFF
+            }
+        elif ciclo == 1:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + 2 + (3 if self.em_frenesi else 0),
+                "nome": "Flagelo Arcano",
+                "intent_enum": Intent.ATTACK
+            }
+        else:
+            self.intencao = {
+                "tipo": "status",
+                "status_tipo": "ferimento",
+                "nome": "Selo Profano",
+                "intent_enum": Intent.STATUS
+            }
+        self.historico_acoes.append(self.intencao["tipo"])
+        return self.intencao
+
+
+class LoboSombrio(Inimigo):
+    """Fera da Catedral Abissal (Fase 2) rápida e agressiva."""
+    def __init__(self):
+        super().__init__("Lobo Sombrio", vida_maxima=58, dano_base=10, bloqueio_base=6)
+
+    def definir_intencao(self, jogador=None):
+        self.checar_fases()
+        ciclo = self.turnos_ativos % 3
+        if ciclo == 0:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + (2 if self.em_frenesi else 0),
+                "nome": "Investida Sombria",
+                "intent_enum": Intent.ATTACK
+            }
+        elif ciclo == 1:
+            self.intencao = {
+                "tipo": "debuff",
+                "debuff": "vulneravel",
+                "valor": 2,
+                "nome": "Rosnado Paralisante",
+                "intent_enum": Intent.DEBUFF
+            }
+        else:
+            self.intencao = {
+                "tipo": "ataque",
+                "valor": self.dano_base + 3 + (2 if self.em_frenesi else 0),
+                "bloqueio": 5,
+                "nome": "Bote Sangrento",
+                "intent_enum": Intent.ATTACK
+            }
+        self.historico_acoes.append(self.intencao["tipo"])
+        return self.intencao
+
+
+_REGISTRY_INIMIGOS = {
+    "Inimigo": Inimigo,
+    "Cultista": Cultista,
+    "Rastejante": Rastejante,
+    "GuardiaoElite": GuardiaoElite,
+    "BossDevorador": BossDevorador,
+    "GuerreiroEsqueleto": GuerreiroEsqueleto,
+    "ArqueiroEsqueleto": ArqueiroEsqueleto,
+    "LanceiroEsqueleto": LanceiroEsqueleto,
+    "YamabushiElite": YamabushiElite,
+    "LoboAncestralElite": LoboAncestralElite,
+    "SacerdoteAbissal": SacerdoteAbissal,
+    "LoboSombrio": LoboSombrio,
+}
+
+
+def aplicar_dificuldade_inimigo(inimigo, diff_config, fase=1):
+    """Ajusta atributos e obstáculos iniciais do inimigo conforme dificuldade e fase."""
+    if diff_config is None:
+        return inimigo
+
+    mult_hp = getattr(diff_config, "mult_hp_inimigo", 1.0)
+    mult_dano = getattr(diff_config, "mult_dano_inimigo", 1.0)
+    if fase == 2 and mult_hp >= 1.0:
+        mult_hp *= 1.05
+
+    inimigo.vida_maxima = max(10, int(round(inimigo.vida_maxima * mult_hp)))
+    inimigo.vida = inimigo.vida_maxima
+    inimigo.dano_base = max(2, int(round(inimigo.dano_base * mult_dano)))
+
+    obstaculos = getattr(diff_config, "obstaculos_iniciais", 0)
+    if obstaculos > 0 and (fase >= 2 or "Elite" in inimigo.nome or "CHEFE" in inimigo.nome):
+        inimigo.bloqueio += 4 * obstaculos
+
+    return inimigo
+
+
+def gerar_inimigo(dificuldade="normal", fase=1, diff_config=None):
     if dificuldade == "normal":
-        return random.choice([
-            Cultista(),
-            Rastejante(),
-            GuerreiroEsqueleto(),
-            ArqueiroEsqueleto(),
-            LanceiroEsqueleto()
-        ])
+        if fase >= 2:
+            inimigo = random.choice([
+                Cultista(),
+                SacerdoteAbissal(),
+                LoboSombrio(),
+                Rastejante(),
+            ])
+        else:
+            inimigo = random.choice([
+                GuerreiroEsqueleto(),
+                ArqueiroEsqueleto(),
+                LanceiroEsqueleto(),
+                Rastejante(),
+                Cultista(),
+            ])
     elif dificuldade == "elite":
-        return random.choice([
+        inimigo = random.choice([
             GuardiaoElite(),
             YamabushiElite(),
             LoboAncestralElite()
         ])
     elif dificuldade == "boss":
-        return BossDevorador()
-    return Cultista()
+        inimigo = BossDevorador()
+    else:
+        inimigo = Cultista()
+
+    return aplicar_dificuldade_inimigo(inimigo, diff_config, fase=fase)
+
+
+def inimigo_from_dict(dados):
+    if not dados:
+        return None
+    classe_nome = dados.get("classe", "Cultista")
+    cls = _REGISTRY_INIMIGOS.get(classe_nome, Cultista)
+    if cls is Inimigo:
+        obj = Inimigo(
+            dados.get("nome", "Inimigo"),
+            dados.get("vida_maxima", 40),
+            dados.get("energia_maxima", 3),
+            dados.get("dano_base", 6),
+            dados.get("bloqueio_base", 5),
+        )
+    else:
+        obj = cls()
+
+    obj.nome = dados.get("nome", obj.nome)
+    obj.vida_maxima = int(dados.get("vida_maxima", obj.vida_maxima))
+    obj.vida = int(dados.get("vida", obj.vida_maxima))
+    obj.energia_maxima = int(dados.get("energia_maxima", obj.energia_maxima))
+    obj.energia = int(dados.get("energia", obj.energia_maxima))
+    obj.dano_base = int(dados.get("dano_base", obj.dano_base))
+    obj.bloqueio_base = int(dados.get("bloqueio_base", obj.bloqueio_base))
+    obj.bloqueio = int(dados.get("bloqueio", 0))
+    obj.forca = int(dados.get("forca", 0))
+    obj.vulneravel = int(dados.get("vulneravel", 0))
+    obj.fraco = int(dados.get("fraco", 0))
+    obj.turnos_ativos = int(dados.get("turnos_ativos", 0))
+    obj.historico_acoes = list(dados.get("historico_acoes", []))
+    obj.em_frenesi = bool(dados.get("em_frenesi", False))
+    obj.usou_desespero = bool(dados.get("usou_desespero", False))
+    if hasattr(obj, "fase_despertar"):
+        obj.fase_despertar = bool(dados.get("fase_despertar", False))
+
+    intencao_raw = dados.get("intencao")
+    if isinstance(intencao_raw, dict):
+        intencao_rest = dict(intencao_raw)
+        enum_val = intencao_rest.get("intent_enum")
+        if isinstance(enum_val, str):
+            try:
+                intencao_rest["intent_enum"] = Intent(enum_val)
+            except ValueError:
+                intencao_rest["intent_enum"] = Intent.NONE
+        obj.intencao = intencao_rest
+    else:
+        obj.intencao = None
+    return obj
 

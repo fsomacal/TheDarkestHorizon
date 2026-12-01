@@ -3,10 +3,11 @@ import copy
 
 from classes.protagonista import Protagonista
 from classes.inimigo import Inimigo, gerar_inimigo
-from classes.carta import Carta
+from classes.carta import Carta, criar_ferimento
 from map_system import MapSystem
 from blessings import OPCOES_BENCAOS, aplicar_bencao
 from potions import obter_todas_as_pocoes
+from difficulty import obter_dificuldade, calcular_pontuacao
 
 # Constantes de Estado
 STATE_BLESSING = "blessing"
@@ -23,12 +24,18 @@ STATE_GAME_OVER = "game_over"
 class GameState:
     """Estado desacoplado puro do jogo, sem nenhuma dependência gráfica."""
 
-    def __init__(self, seed=None):
+    def __init__(self, seed=None, dificuldade="medio", nome_jogador="Viajante"):
         self.seed = seed
         self.state = STATE_BLESSING
-        self.protagonista = Protagonista("Herói")
+        self.dificuldade = obter_dificuldade(dificuldade).id
+        self.nome_jogador = nome_jogador
+        self.protagonista = Protagonista(nome_jogador)
         self.inimigo = None
+        self.fila_inimigos = []
+        self.onda_atual = 1
+        self.total_ondas = 1
         self.mapa = MapSystem(seed=seed)
+        self.fase_atual = 1
 
         # Recompensas e Escolhas
         self.recompensas_cartas = []
@@ -44,13 +51,30 @@ class GameState:
         self.evento_atual = None
         self.ultimo_resultado_evento = ""
 
-
         # Estatísticas de Run
         self.andares_completados = 0
         self.combates_vencidos = 0
+        self.inimigos_derrotados = 0
         self.dano_total_causado = 0
         self.dano_total_recebido = 0
         self.rerolls_usados_total = 0
+        self.tempo_decorrido = 0.0
+        self.pontuacao = 0
+
+    def atualizar_pontuacao(self):
+        andar = self.mapa.no_atual.andar if self.mapa.no_atual else 0
+        self.pontuacao = calcular_pontuacao(
+            andar_alcancado=andar,
+            inimigos_derrotados=self.inimigos_derrotados,
+            dano_causado=self.dano_total_causado,
+            ouro=self.protagonista.ouro,
+            vida_atual=self.protagonista.vida,
+            sanidade_atual=getattr(self.protagonista, "sanidade", 100),
+            vitoria=(self.state == STATE_VICTORY),
+            tempo_segundos=self.tempo_decorrido,
+            dificuldade=self.dificuldade,
+        )
+        return self.pontuacao
 
     def clone(self):
         """Retorna uma cópia rápida e independente do estado para MCTS ou heurísticas."""
@@ -60,8 +84,8 @@ class GameState:
 class GameEngine:
     """Controlador de regras e transições de estado desacoplado."""
 
-    def __init__(self, state=None, seed=None, carregar_save=False, auto_save=False):
-        self.state = state if state is not None else GameState(seed=seed)
+    def __init__(self, state=None, seed=None, carregar_save=False, auto_save=False, dificuldade="medio", nome_jogador="Viajante"):
+        self.state = state if state is not None else GameState(seed=seed, dificuldade=dificuldade, nome_jogador=nome_jogador)
         self.auto_save = auto_save
         if carregar_save and state is None:
             try:
@@ -106,6 +130,7 @@ class GameEngine:
             return False
 
         no = self.state.mapa.no_atual
+        self.state.fase_atual = self.state.mapa.obter_fase_atual()
 
         if no.tipo == "combate":
             self.iniciar_combate(dificuldade=no.dificuldade)
@@ -122,6 +147,7 @@ class GameEngine:
         else:
             self.iniciar_combate(dificuldade="normal")
 
+        self.state.atualizar_pontuacao()
         return True
 
     # ==========================================================
@@ -129,7 +155,29 @@ class GameEngine:
     # ==========================================================
 
     def iniciar_combate(self, dificuldade="normal"):
-        self.state.inimigo = gerar_inimigo(dificuldade=dificuldade)
+        no = self.state.mapa.no_atual
+        andar = no.andar if no else 0
+        tipo_no = no.tipo if no else "combate"
+        fase = self.state.mapa.obter_fase_atual() if andar >= 1 else 1
+        self.state.fase_atual = fase
+        diff_cfg = obter_dificuldade(self.state.dificuldade)
+
+        qtd = diff_cfg.obter_qtd_inimigos(andar, tipo_no) if andar >= 1 else 1
+        inimigos = []
+        if dificuldade == "boss" and qtd > 1:
+            inimigos.append(gerar_inimigo(dificuldade="normal", fase=2, diff_config=diff_cfg))
+            inimigos.append(gerar_inimigo(dificuldade="boss", fase=2, diff_config=diff_cfg))
+        elif dificuldade == "elite" and qtd > 1:
+            inimigos.append(gerar_inimigo(dificuldade="elite", fase=fase, diff_config=diff_cfg))
+            inimigos.append(gerar_inimigo(dificuldade="normal", fase=fase, diff_config=diff_cfg))
+        else:
+            for _ in range(qtd):
+                inimigos.append(gerar_inimigo(dificuldade=dificuldade, fase=fase, diff_config=diff_cfg))
+
+        self.state.inimigo = inimigos[0]
+        self.state.fila_inimigos = inimigos[1:]
+        self.state.onda_atual = 1
+        self.state.total_ondas = len(inimigos)
         p = self.state.protagonista
 
         p.recuperar_energia()
@@ -142,6 +190,15 @@ class GameEngine:
         p.descarte.clear()
         random.shuffle(p.baralho)
 
+        # Mecânica da Fase 2 (Catedral Abissal): pressão psicológica ao entrar em combate
+        if fase >= 2 and andar >= 8:
+            perda_sanidade = -8 if diff_cfg.id == "dificil" else -5
+            p.alterar_sanidade(perda_sanidade)
+
+        # Obstáculo adicional em dificuldade Difícil na Fase 2
+        if diff_cfg.obstaculos_iniciais >= 2 and fase >= 2 and andar >= 8:
+            p.descarte.append(criar_ferimento())
+
         # Inicia turno do protagonista e define intenção do inimigo
         p.ao_iniciar_combate(self.state.inimigo)
         p.inicio_turno()
@@ -149,6 +206,16 @@ class GameEngine:
 
         self.state.state = STATE_COMBAT
 
+    def _processar_morte_inimigo(self):
+        self.state.inimigos_derrotados += 1
+        if self.state.fila_inimigos:
+            proximo = self.state.fila_inimigos.pop(0)
+            self.state.inimigo = proximo
+            self.state.onda_atual += 1
+            self.state.inimigo.definir_intencao(self.state.protagonista)
+            return False
+        self.finalizar_combate(vitoria=True)
+        return True
 
     def jogar_carta(self, carta_idx, alvo=None):
         """Joga a carta pelo índice na mão do protagonista."""
@@ -174,9 +241,10 @@ class GameEngine:
             if dano_causado > 0:
                 self.state.dano_total_causado += dano_causado
 
-            # Verifica vitória imediata
             if not self.state.inimigo.esta_vivo():
-                self.finalizar_combate(vitoria=True)
+                self._processar_morte_inimigo()
+
+            self.state.atualizar_pontuacao()
 
         return sucesso
 
@@ -194,7 +262,10 @@ class GameEngine:
             return False
         if alvo is None:
             alvo = self.state.inimigo
-        return self.state.protagonista.usar_pocao(slot_idx, alvo)
+        sucesso = self.state.protagonista.usar_pocao(slot_idx, alvo)
+        if sucesso and self.state.inimigo and not self.state.inimigo.esta_vivo():
+            self._processar_morte_inimigo()
+        return sucesso
 
     def encerrar_turno_jogador(self):
         """Finaliza o turno do jogador e processa o turno do inimigo."""
@@ -217,7 +288,7 @@ class GameEngine:
         p = self.state.protagonista
 
         if not inimigo.esta_vivo():
-            self.finalizar_combate(vitoria=True)
+            self._processar_morte_inimigo()
             return True
 
         vida_antes = p.vida

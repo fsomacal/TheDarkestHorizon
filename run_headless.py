@@ -8,9 +8,9 @@ from ai_macro_brain import AIMacroBrain
 from synergy_engine import identificar_arquetipos_dominantes
 
 
-def executar_uma_run(combat_brain, macro_brain, seed=None, max_turnos_combate=40):
+def executar_uma_run(combat_brain, macro_brain, seed=None, max_turnos_combate=40, dificuldade="medio"):
     """Executa uma run completa do Floor 0 até a vitória ou derrota."""
-    engine = GameEngine(seed=seed)
+    engine = GameEngine(seed=seed, dificuldade=dificuldade)
     turnos_totais = 0
 
     while engine.state.state not in [STATE_VICTORY, STATE_GAME_OVER]:
@@ -127,11 +127,12 @@ def main():
     parser.add_argument("--mode", type=str, default="heuristica", choices=["heuristica", "mcts"], help="Modo da IA de combate")
     parser.add_argument("--sims", type=int, default=500, help="Simulações MCTS por turno (se ativo)")
     parser.add_argument("--seed", type=int, default=42, help="Seed inicial para reprodutibilidade")
+    parser.add_argument("--difficulty", type=str, default="medio", choices=["facil", "medio", "dificil"], help="Dificuldade da simulação")
     args = parser.parse_args()
 
     print(f"\n========================================================")
     print(f"[BENCHMARK] INICIANDO BENCHMARK HEADLESS (SEM PYGAME)")
-    print(f"Total de Runs: {args.runs} | Modo IA: {args.mode.upper()}")
+    print(f"Total de Runs: {args.runs} | Modo IA: {args.mode.upper()} | Dificuldade: {args.difficulty.upper()}")
     print(f"========================================================\n")
 
     combat_brain = AICombatBrain(modo=args.mode, mcts_simulacoes=args.sims)
@@ -147,7 +148,7 @@ def main():
 
     for i in range(args.runs):
         seed_run = args.seed + i
-        res = executar_uma_run(combat_brain, macro_brain, seed=seed_run)
+        res = executar_uma_run(combat_brain, macro_brain, seed=seed_run, dificuldade=args.difficulty)
 
         if res["venceu"]:
             vitorias += 1

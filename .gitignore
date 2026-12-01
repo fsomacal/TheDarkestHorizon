@@ -5,9 +5,12 @@ __pycache__/
 classes/__pycache__/
 tests/__pycache__/
 
-# Saves e telemetria gerados durante partidas
+# Saves, banco de dados, logs e telemetria gerados em execução
 save_game.json
 run_history.json
+ranking.db
+error.log
+saves/
 
 # Ambientes virtuais
 .venv/

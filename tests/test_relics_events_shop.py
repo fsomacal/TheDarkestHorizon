@@ -178,7 +178,10 @@ class TestRelicsEventsShop(unittest.TestCase):
             item_r = engine.state.loja_reliquias[0]
             sucesso_r = engine.comprar_reliquia_loja(0)
             self.assertTrue(sucesso_r)
-            self.assertEqual(p.ouro, ouro_atual - item_r["preco"])
+            ouro_esperado = ouro_atual - item_r["preco"]
+            if getattr(item_r.get("reliquia"), "id_reliquia", "") == "bolsa_de_ouro_antiga":
+                ouro_esperado += 80
+            self.assertEqual(p.ouro, ouro_esperado)
 
         # Remoção de carta e escalonamento de custo (+25)
         ouro_atual = p.ouro

@@ -2,14 +2,15 @@ import math
 import struct
 import array
 import pygame
-
-# Módulo de Áudio Procedural para The Darkest Horizon
-# Gera efeitos sonoros retro-ambientais sintéticos em tempo real sem arquivos externos.
+from logger import registrar_aviso, registrar_erro, registrar_info
 
 _AUDIO_INITIALIZED = False
 _SFX_CACHE = {}
+_AMBIENT_TRACK = None
+_AMBIENT_CHANNEL = None
 _MUTED = False
 _VOLUME = 0.75
+_MUSIC_VOLUME = 0.28
 
 
 def inicializar_audio():
@@ -22,18 +23,26 @@ def inicializar_audio():
         if not pygame.mixer.get_init():
             pygame.mixer.init(frequency=44100, size=-16, channels=2, buffer=512)
         pygame.mixer.set_num_channels(16)
+        pygame.mixer.set_reserved(1)
         _AUDIO_INITIALIZED = True
         _precompilar_efeitos()
+        registrar_info("audio_manager", "Sistema de áudio procedural inicializado com sucesso.")
         return True
     except Exception as e:
         _AUDIO_INITIALIZED = False
+        registrar_erro("audio_manager", f"Falha ao inicializar mixer de áudio: {e}")
         return False
 
 
 def alternar_mudo():
-    """Alterna o estado de mudo do áudio."""
+    """Alterna o estado de mudo do áudio e da trilha ambiente."""
     global _MUTED
     _MUTED = not _MUTED
+    if _AMBIENT_CHANNEL is not None:
+        try:
+            _AMBIENT_CHANNEL.set_volume(0.0 if _MUTED else _MUSIC_VOLUME)
+        except Exception as e:
+            registrar_erro("audio_manager", f"Falha ao ajustar volume da trilha ambiente: {e}")
     return _MUTED
 
 
@@ -252,6 +261,70 @@ def _sintetizar_vitoria():
     return _criar_som_pcm(amostras)
 
 
+def _sintetizar_trilha_ambiente():
+    """Gera uma trilha sombria minimalista em loop sem emendas (8 segundos)."""
+    sample_rate = 22050
+    duracao = 8.0
+    num_samples = int(sample_rate * duracao)
+    amostras = []
+
+    # Frequências em Lá menor sombrio perfeitamente periódicas na janela de 8s
+    f_drone = 55.0
+    f_quinta = 82.5
+    f_terca = 130.75
+
+    for i in range(num_samples):
+        t = i / sample_rate
+        lfo = 0.5 + 0.5 * math.sin(2.0 * math.pi * (t / duracao))
+        pulso = 0.5 + 0.5 * math.sin(2.0 * math.pi * (2.0 * t / duracao))
+        onda = (
+            math.sin(2.0 * math.pi * f_drone * t) * 0.45 +
+            math.sin(2.0 * math.pi * f_quinta * t) * (0.25 * lfo) +
+            math.sin(2.0 * math.pi * f_terca * t) * (0.18 * pulso)
+        )
+        amostras.append(onda * 0.35)
+
+    buffer = array.array("h")
+    for sample in amostras:
+        val = int(max(-1.0, min(1.0, sample)) * 32760)
+        buffer.append(val)
+        buffer.append(val)
+    try:
+        return pygame.mixer.Sound(buffer=buffer.tobytes())
+    except Exception as e:
+        registrar_erro("audio_manager", f"Erro ao sintetizar trilha ambiente: {e}")
+        return None
+
+
+def iniciar_musica_ambiente():
+    """Inicia a reprodução contínua da trilha sonora ambiente."""
+    global _AMBIENT_TRACK, _AMBIENT_CHANNEL
+    if not _AUDIO_INITIALIZED:
+        return False
+    try:
+        if _AMBIENT_TRACK is None:
+            _AMBIENT_TRACK = _sintetizar_trilha_ambiente()
+        if _AMBIENT_TRACK is None:
+            return False
+        if _AMBIENT_CHANNEL is None or not _AMBIENT_CHANNEL.get_busy():
+            _AMBIENT_CHANNEL = pygame.mixer.Channel(0)
+            _AMBIENT_CHANNEL.set_volume(0.0 if _MUTED else _MUSIC_VOLUME)
+            _AMBIENT_CHANNEL.play(_AMBIENT_TRACK, loops=-1)
+        return True
+    except Exception as e:
+        registrar_erro("audio_manager", f"Erro ao iniciar trilha ambiente: {e}")
+        return False
+
+
+def parar_musica_ambiente():
+    global _AMBIENT_CHANNEL
+    if _AMBIENT_CHANNEL is not None:
+        try:
+            _AMBIENT_CHANNEL.stop()
+        except Exception:
+            pass
+
+
 def _precompilar_efeitos():
     """Gera em memória todos os efeitos sonoros para reprodução com latência zero."""
     global _SFX_CACHE
@@ -265,8 +338,8 @@ def _precompilar_efeitos():
         _SFX_CACHE["forge"] = _sintetizar_forja_bigorna()
         _SFX_CACHE["click"] = _sintetizar_ui_click()
         _SFX_CACHE["victory"] = _sintetizar_vitoria()
-    except Exception:
-        pass
+    except Exception as e:
+        registrar_erro("audio_manager", f"Erro ao pré-compilar efeitos sonoros: {e}")
 
 
 def tocar_som(nome_sfx):
@@ -279,5 +352,7 @@ def tocar_som(nome_sfx):
         try:
             snd.set_volume(_VOLUME)
             snd.play()
-        except Exception:
-            pass
+        except Exception as e:
+            registrar_erro("audio_manager", f"Erro ao reproduzir som '{nome_sfx}': {e}")
+    else:
+        registrar_aviso("audio_manager", f"Efeito sonoro '{nome_sfx}' não encontrado no cache.")

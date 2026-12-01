@@ -1,147 +1,111 @@
-# 🌑 The Darkest Horizon
+# The Darkest Horizon
 
-> **Roguelike Deckbuilder tático em Python com IA autônoma, síntese de áudio procedural e simulador estatístico headless.**
+Jogo 2D do gênero roguelike deckbuilder desenvolvido em Python com PyGame e persistência em SQLite.
 
-[![Python Version](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
-[![Engine](https://img.shields.io/badge/engine-Pygame%20%2F%20Headless-brightgreen.svg)](https://www.pygame.org/)
-[![Tests](https://img.shields.io/badge/tests-29%20passed-success.svg)](#suíte-de-testes)
+## Visão Geral
 
----
+O jogador percorre uma masmorra gerada proceduralmente de 15 andares dividida em duas fases distintas:
 
-## 📌 Visão Geral
+- **Fase 1 (Andares 1 a 7) — Ruínas Sombrias:** combates contra criaturas das ruínas, eventos narrativos, fogueiras e lojas, culminando em um guardião de elite no andar 7.
+- **Fase 2 (Andares 8 a 15) — Catedral Abissal:** ambientação própria com a mecânica de Pressão Abissal (perda de sanidade ao entrar em combate), novos inimigos, ondas duplas e o chefe final (Devorador de Mentes) no andar 15.
 
-**The Darkest Horizon** é um jogo do gênero *Roguelike Deckbuilder* com inspirações góticas e Lovecraftianas (como *Slay the Spire* e *Darkest Dungeon*). O jogador escala uma masmorra procedural de 15 andares enfrentando inimigos comuns, elites e um chefe final, gerenciando cartas, energia, vida e um sistema de **Sanidade** de risco-recompensa.
+Durante as batalhas, o jogador gerencia energia, pontos de vida, bloqueio e um indicador de **Sanidade** (0 a 100). Conforme a sanidade diminui, o personagem entra nos estados *Perturbado* e *Insano*, ganhando bônus de ataque ao custo de sofrer mais dano e ter redução na eficácia de curas.
 
-Além do jogo interativo completo em interface gráfica (Pygame), o projeto implementa um **núcleo de estado desacoplado (`GameState` & `GameEngine`)**, permitindo que uma **Inteligência Artificial Autônoma** jogue tanto na interface gráfica quanto em um **simulador Headless de alta velocidade** (80+ partidas/segundo) para balanceamento estatístico.
+## Funcionalidades Implementadas
 
----
+- **Menu Inicial completo:** entrada para nome do jogador, início de nova partida, carregamento de saves, seleção de dificuldade, consulta ao ranking e saída.
+- **Três níveis de dificuldade (`difficulty.py`):**
+  - **Fácil:** velocidade 1.0x, 1 inimigo por sala, sem limite de tempo por turno e multiplicador 1.0x de pontos.
+  - **Médio:** velocidade 1.3x, ondas duplas na Fase 2, barreira inicial em inimigos avançados, limite de 45s por turno e multiplicador 1.5x.
+  - **Difícil:** velocidade 1.7x, ondas duplas constantes, obstáculos iniciais (armadura e cartas de ferimento), limite de 25s por turno e multiplicador 2.0x.
+- **Sistema de Save (`save_system.py`):** auto-save no Slot 1 a cada avanço de andar e salvamento manual em 3 slots (`saves/slot_1.json` a `slot_3.json`) acessível pelo menu de pausa (`ESC`), preservando mapa, baralho, relíquias, poções, estado do combate e pontuação.
+- **Banco de Dados SQLite e Ranking (`database.py`):** armazena nome do jogador, pontuação, dificuldade, andar alcançado, resultado, tempo e data/hora em `ranking.db`, com tela de ranking filtrável por dificuldade.
+- **Log de Execução e Erros (`logger.py`):** registra inicializações, partidas, falhas de carregamento de assets, exceções e tentativas inválidas de acesso ao banco de dados no arquivo `error.log`.
+- **Áudio Procedural (`audio_manager.py`):** síntese em tempo real via PCM de efeitos sonoros e trilha ambiente sem arquivos externos de áudio.
+- **Simulador Headless e IA (`run_headless.py`, `ai_combat_brain.py`, `ai_macro_brain.py`):** motor desacoplado da interface gráfica que permite executar simulações em lote para testes de balanceamento.
 
-## 🏗️ Arquitetura do Sistema
+## Requisitos e Instalação
 
-```mermaid
-flowchart TD
-    subgraph Core ["Núcleo de Regras (Desacoplado)"]
-        GE[GameEngine] <--> GS[GameState]
-        GS --> Player[Protagonista & Baralho]
-        GS --> Enemy[Inimigo & Intenções]
-        GS --> Map[MapSystem Procedural]
-        GS --> Relics[Relíquias & Poções]
-    end
-
-    subgraph AI ["Inteligência Artificial"]
-        ACB[AICombatBrain - Tática]
-        AMB[AIMacroBrain - Estratégia]
-        SYN[SynergyEngine - Análise de Decks]
-        ACB --> GE
-        AMB --> GE
-        SYN --> AMB
-    end
-
-    subgraph Frontends ["Camadas de Execução"]
-        GUI[gui.py - Pygame GUI + VFX + Áudio]
-        HEADLESS[run_headless.py - Simulador / Benchmark]
-        GE --> GUI
-        GE --> HEADLESS
-    end
-
-    subgraph Persistence ["Persistência & Áudio"]
-        SAVE[save_system.py - JSON com Auto-Heal]
-        HIST[run_history.py - Telemetria e Recordes]
-        AUD[audio_manager.py - Sintetizador Procedural PCM]
-        GE --> SAVE
-        GE --> HIST
-        GUI --> AUD
-    end
-```
-
----
-
-## 🎮 Mecânicas Principais
-
-1. **Combate Baseado em Turnos & Cartas:** Ataques, defesas, rituais, compras e descartes com sistema de energia renovável.
-2. **Eixo de Sanidade (Mecânica Autoral):**
-   * **Estável (60-100%):** Comportamento padrão.
-   * **Perturbado (30-59%):** Dano causado +25%, Dano sofrido +50%.
-   * **Insanidade Grave (0-29%):** Dano causado +50%, Dano sofrido +100%, Eficácia de Cura reduzida em 50%.
-3. **Mapa Procedural com Ramificações:** Escolha de rotas estratégicas entre Combates, Elites, Fogueiras (Cura/Forja), Lojas e Eventos misteriosos.
-4. **Áudio Procedural em Tempo Real:** Sem necessidade de carregar centenas de arquivos de áudio externos; o `audio_manager.py` sintetiza ondas senoidais, ruído branco e decaimento exponencial diretamente via PCM em tempo real.
-5. **Persistência com Auto-Recuperação:** Salvamento de estado com validação estrutural automática contra corrupção.
-
----
-
-## 🚀 Como Executar
-
-### Pré-requisitos
-
-* Python 3.10 ou superior
-* Dependências listadas no `requirements.txt`
-
-### 1. Clonar e Instalar Dependências
+- Python 3.10 ou superior
+- Dependências listadas em `requirements.txt` (`pygame` / `pygame-ce`)
 
 ```bash
-git clone https://github.com/seu-usuario/TheDarkestHorizon.git
+git clone https://github.com/felipesomacal/TheDarkestHorizon.git
 cd TheDarkestHorizon
+python -m venv .venv
+source .venv/bin/activate  # No Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-### 2. Executar o Jogo Gráfico (Modo Jogador)
+## Como Executar
+
+### Interface Gráfica (Modo Jogador)
 
 ```bash
 python main.py
 ```
 
-### 3. Executar o Jogo com IA Autônoma (Demonstração Visual)
-
-A IA assume o controle e joga em tempo real na tela do Pygame:
+### Interface Gráfica com IA Autônoma
 
 ```bash
 python main.py --ai --speed 0.35
 ```
 
-### 4. Executar Benchmark Estatístico Headless (Sem Tela)
-
-Simula partidas completas instantaneamente com métricas agregadas de vitória e balanceamento:
+### Benchmark Headless (Sem Interface Gráfica)
 
 ```bash
-# Simula 20 partidas completas
-python main.py --headless --runs 20
-
-# Simula com semente determinística
-python main.py --headless --runs 50 --seed 42
+python main.py --headless --runs 30 --seed 42 --difficulty medio
 ```
 
----
+## Controles
 
-## 🧪 Suíte de Testes
+- **Mouse:** navegação nos menus, mapa procedural, seleção de cartas, compra na loja e uso de poções.
+- **Teclas `1` a `9`:** joga a carta correspondente da mão.
+- **`Espaço` ou `Enter`:** encerra o turno atual em combate.
+- **`R`:** aciona o Reroll de mão (quando disponível).
+- **`Q` / `E`:** usa a poção do slot 1 ou slot 2.
+- **`D`:** abre/fecha a visualização do baralho.
+- **`M`:** alterna mudo nos efeitos sonoros e música ambiente.
+- **`A` ou `Tab`:** ativa/desativa a IA em tempo real.
+- **`F11`:** alterna tela cheia.
+- **`ESC`:** fecha modais ou abre o menu de pausa e salvamento.
 
-O projeto conta com suíte de testes unitários automatizados cobrindo mecânicas, geração procedural, inteligência artificial e histórico:
+## Testes Automatizados
 
 ```bash
 python -m unittest discover tests
 ```
 
----
-
-## 📂 Estrutura de Diretórios
+## Estrutura de Arquivos
 
 ```
 TheDarkestHorizon/
-├── assets/              # Spritesheets e artes dos personagens/cenários
-├── classes/             # Modelos de domínio (Carta, Inimigo, Protagonista, Personagem)
-├── tests/               # 29 Testes unitários automatizados
-├── ai_combat_brain.py   # Heurística tática para turnos de combate
-├── ai_macro_brain.py    # Heurística estratégica de navegação e compras
-├── audio_manager.py     # Sintetizador procedural de efeitos sonoros
-├── cartas_pool.py       # Catálogo e banco de cartas do jogo
-├── game_engine.py       # Máquina de estados e regras desacopladas
-├── gui.py               # Interface gráfica e renderizador Pygame
-├── main.py              # Ponto de entrada CLI (GUI, IA ou Headless)
-├── map_system.py        # Gerador procedural de grafo de mapa
-├── run_headless.py      # Executor de simulação em lote de alto desempenho
-├── run_history.py       # Persistência e telemetria de estatísticas
-├── save_system.py       # Sistema de serialização resiliente JSON
-├── synergy_engine.py    # Avaliador de sinergias de arquétipos do baralho
-├── vfx_manager.py       # Gerenciador de partículas e screen-shake
-├── requirements.txt     # Dependências externas do projeto
-└── README.md            # Documentação técnica do projeto
+├── assets/                 Spritesheets dos personagens e imagens de cenário
+├── classes/                Entidades centrais (Personagem, Protagonista, Inimigo, Carta)
+├── tests/                  Suíte de testes unitários (unittest)
+├── ai_combat_brain.py      Heurística tática e rollout MCTS para combate
+├── ai_macro_brain.py       Decisão estratégica de rotas, loja, fogueira e eventos
+├── audio_manager.py        Sintetizador PCM de efeitos sonoros e trilha ambiente
+├── blessings.py            Opções e aplicação das bênçãos iniciais
+├── cartas_pool.py          Catálogo completo de cartas do jogo
+├── database.py             Persistência e consultas do ranking em SQLite
+├── difficulty.py           Configurações de dificuldade e fórmula de pontuação
+├── events.py               Eventos narrativos e escolhas ramificadas
+├── game_engine.py          Motor de regras e máquina de estados desacoplada
+├── gui.py                  Loop principal, HUD, arena de combate e renderização PyGame
+├── intent_system.py        Definição das intenções declaradas pelos inimigos
+├── logger.py               Configuração do módulo logging gravando em error.log
+├── main.py                 Ponto de entrada CLI (GUI, modo IA ou headless)
+├── map_system.py           Geração procedural do grafo de andares e fases
+├── potions.py              Definição e efeitos das poções
+├── relics.py               Catálogo e ganchos passivos de relíquias
+├── run_headless.py         Executor de simulações em lote sem interface gráfica
+├── run_history.py          Registro auxiliar de estatísticas de partidas em JSON
+├── save_system.py          Persistência de partida em andamento (slots) e baralho
+├── sprite_manager.py       Carregamento, fatiamento e animação de spritesheets
+├── synergy_engine.py       Pontuação de sinergia entre cartas do baralho
+├── ui_screens.py           Telas de menu inicial, dificuldade, ranking, saves e pausa
+├── vfx_manager.py          Partículas visuais e tremor de câmera
+├── requirements.txt        Dependências Python do projeto
+└── README.md               Documentação e manual de execução
 ```

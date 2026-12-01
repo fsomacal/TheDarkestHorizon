@@ -20,11 +20,12 @@ def main():
     parser.add_argument("--ai", action="store_true", help="Inicia o jogo com a IA autônoma ativada na interface gráfica")
     parser.add_argument("--speed", type=float, default=0.35, help="Intervalo de ação da IA em segundos na GUI (padrão: 0.35)")
     parser.add_argument("--seed", type=int, default=42, help="Semente para o benchmark headless")
+    parser.add_argument("--difficulty", type=str, default="medio", choices=["facil", "medio", "dificil"], help="Dificuldade para o benchmark headless")
     args = parser.parse_args()
 
     if args.headless:
         import run_headless
-        sys.argv = ["run_headless.py", "--runs", str(args.runs), "--seed", str(args.seed)]
+        sys.argv = ["run_headless.py", "--runs", str(args.runs), "--seed", str(args.seed), "--difficulty", args.difficulty]
         run_headless.main()
     else:
         print(f"Iniciando modo Gráfico (Pygame){' com IA Ativa' if args.ai else ''}...")

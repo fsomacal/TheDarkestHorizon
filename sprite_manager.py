@@ -1,5 +1,6 @@
 import os
 import pygame
+from logger import registrar_aviso, registrar_erro
 
 # Cache global de frames para evitar I/O redundante
 _FRAME_CACHE = {}
@@ -14,6 +15,7 @@ def carregar_frames(pasta_personagem, nome_animacao, frame_w=128, frame_h=128, e
     # Procura o arquivo correspondente ignorando maiúsculas/minúsculas
     dir_path = os.path.join("assets", pasta_personagem)
     if not os.path.exists(dir_path):
+        registrar_erro("sprite_manager", f"Diretório de asset não encontrado: '{dir_path}'.")
         return []
 
     arquivo_alvo = None
@@ -23,13 +25,15 @@ def carregar_frames(pasta_personagem, nome_animacao, frame_w=128, frame_h=128, e
             break
 
     if not arquivo_alvo:
+        registrar_aviso("sprite_manager", f"Spritesheet '{nome_animacao}.png' ausente em '{dir_path}'.")
         return []
 
     try:
         sheet = pygame.image.load(arquivo_alvo)
         if pygame.display.get_surface():
             sheet = sheet.convert_alpha()
-    except Exception:
+    except Exception as e:
+        registrar_erro("sprite_manager", f"Falha ao carregar imagem '{arquivo_alvo}': {e}")
         return []
 
     w, h = sheet.get_size()
@@ -68,7 +72,8 @@ class AnimatedCharacter:
         self.current_anim = "idle"
         self.frame_index = 0.0
         self.loop = True
-        self.anim_speed = 0.18  # ~11 FPS em 60 FPS
+        self.anim_speed = 0.18
+        self.speed_multiplier = 1.0
 
         # Efeitos visuais de combate
         self.lunge_x = 0.0  # Avanço para ataque
@@ -148,21 +153,22 @@ class AnimatedCharacter:
     def obter_velocidade(self):
         """Retorna a velocidade de avanço de frames adequada para cada tipo de animação."""
         anim = self.current_anim.lower()
+        base = 0.10
         if anim in ["idle", "parado"]:
-            return 0.085  # Respiração suave e cadenciada
+            base = 0.085
         elif anim in ["protection", "defesa", "bloqueio"]:
-            return 0.10
+            base = 0.10
         elif anim in ["hurt", "dano", "ferido"]:
-            return 0.15
+            base = 0.15
         elif anim in ["dead", "morte", "derrota"]:
-            return 0.11
+            base = 0.11
         elif "attack" in anim or "ataque" in anim:
-            return 0.18
+            base = 0.18
         elif "dialogue" in anim or "falar" in anim:
-            return 0.13
+            base = 0.13
         elif "approval" in anim or "aprovar" in anim:
-            return 0.14
-        return 0.10
+            base = 0.14
+        return base * getattr(self, "speed_multiplier", 1.0)
 
     def update(self):
         """Atualiza o avanço dos frames e atenua efeitos de impacto."""
@@ -240,11 +246,9 @@ def criar_sprite_inimigo(nome_ou_obj):
     nome = nome_ou_obj.nome if hasattr(nome_ou_obj, "nome") else str(nome_ou_obj)
     nome_l = nome.lower()
 
-    if "cultista" in nome_l:
-        # Cultista do Vazio -> Karasu_tengu (Guerreiro corvo arcano)
+    if "cultista" in nome_l or "sacerdote" in nome_l:
         return AnimatedCharacter("Karasu_tengu", flip_x=True, escala=1.75, offset_y=10)
-    elif "rastejante" in nome_l:
-        # Rastejante Sombrio -> Black_Werewolf (Fera rastejante das trevas)
+    elif "rastejante" in nome_l or "lobo sombrio" in nome_l:
         return AnimatedCharacter("Black_Werewolf", flip_x=True, escala=1.75, offset_y=10)
     elif "guerreiro esqueleto" in nome_l or "guerreiro" in nome_l:
         # Guerreiro Esqueleto -> Skeleton_Warrior
