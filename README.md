@@ -30,7 +30,7 @@ Durante as batalhas, o jogador gerencia energia, pontos de vida, bloqueio e um i
 - Dependências listadas em `requirements.txt` (`pygame` / `pygame-ce`)
 
 ```bash
-git clone https://github.com/felipesomacal/TheDarkestHorizon.git
+git clone https://github.com/fsomacal/TheDarkestHorizon.git
 cd TheDarkestHorizon
 python -m venv .venv
 source .venv/bin/activate  # No Windows: .venv\Scripts\activate
@@ -109,3 +109,9 @@ TheDarkestHorizon/
 ├── requirements.txt        Dependências Python do projeto
 └── README.md               Documentação e manual de execução
 ```
+
+## Autores
+
+- Felipe Somacal
+- Arthur Mattos
+- Arthur Rigotti
